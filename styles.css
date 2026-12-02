@@ -1,0 +1,99 @@
+.fin {
+  container: fin / inline-size;
+  --fin-value-w: 110px;
+  --fin-pct-w: 55px;
+  --fin-gap: 12px;
+  --fin-indent: 24px;
+  --fin-size: 0.95em;
+  --fin-faint-size: 0.85em;
+  font-family: var(--font-monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.fin > * { font-size: var(--fin-size); }
+
+.fin-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--fin-gap);
+  padding: 2px 0;
+}
+
+.fin-line.is-bold { font-weight: 600; }
+.fin-line.is-dim .fin-label { color: var(--text-muted); }
+.fin-line.is-indent { padding-left: var(--fin-indent); }
+
+.fin-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fin-value { width: var(--fin-value-w); }
+.fin-pct { width: var(--fin-pct-w); }
+
+/* Push the value cluster right so first characters align across rows. */
+.fin-label + .fin-value { margin-left: auto; }
+
+.fin-pct, .fin-columns, .fin-stamp {
+  color: var(--text-faint);
+  font-size: var(--fin-faint-size);
+}
+
+.fin-section { margin-bottom: 16px; }
+.fin-separator { margin: 6px 0; border-color: var(--background-modifier-border); }
+
+.fin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+
+.fin-title { font-weight: 600; color: var(--text-muted); }
+
+.fin-bar {
+  height: 3px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: var(--background-modifier-border);
+}
+
+.fin-bar-fill {
+  width: var(--fin-fill, 0);
+  height: 100%;
+  border-radius: 2px;
+}
+
+.fin-details { margin-top: 12px; }
+.fin-details summary { cursor: pointer; font-weight: 600; }
+.fin-details-content { margin-top: 8px; }
+.fin-group { margin-bottom: 10px; }
+
+.fin-sources, .fin-sources summary {
+  color: var(--text-muted);
+  font-size: var(--fin-faint-size);
+  font-weight: normal;
+}
+
+.fin-errors { color: var(--text-error); margin-bottom: 12px; }
+
+.fin-income, .fin-positive { color: var(--color-green); }
+.fin-expense, .fin-negative { color: var(--color-red); }
+.fin-savings { color: var(--color-blue); }
+.fin-shared { color: var(--color-purple); }
+.fin-bar-fill.fin-expense { background: var(--color-red); }
+.fin-bar-fill.fin-savings { background: var(--color-blue); }
+
+/* Narrow panes: phones and desktop sidebars alike. */
+@container fin (max-width: 500px) {
+  .fin > * {
+    --fin-value-w: 80px;
+    --fin-pct-w: 44px;
+    --fin-gap: 4px;
+    --fin-indent: 12px;
+    --fin-size: 0.8em;
+  }
+}

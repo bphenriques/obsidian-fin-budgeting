@@ -1,0 +1,257 @@
+import { App, MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml } from "obsidian";
+import { type Entry, type Group, type Summary, parse, summarize } from "./core.ts";
+
+interface Settings {
+  currency: string;
+}
+
+const DEFAULT_SETTINGS: Settings = { currency: "" };
+
+const VIEWS = ["overview", "expenses", "savings", "sources"] as const;
+const PERIODS = ["month", "year", "both"] as const;
+type View = (typeof VIEWS)[number];
+type Period = (typeof PERIODS)[number];
+
+interface Options {
+  view?: View;
+  period: Period;
+  folder: string;
+}
+
+export default class FinBudgeting extends Plugin {
+  settings: Settings = DEFAULT_SETTINGS;
+
+  async onload() {
+    this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData()) };
+    this.addSettingTab(new FinSettingTab(this.app, this));
+    this.registerMarkdownCodeBlockProcessor("fin", (source, el, ctx) => {
+      ctx.addChild(new FinBlock(el, this, source, ctx.sourcePath));
+    });
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+  }
+}
+
+function parseOptions(source: string, notePath: string): Options {
+  const raw: unknown = parseYaml(source) ?? {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("block body must be YAML keys: view, period, folder");
+  const o = raw as Record<string, unknown>;
+  for (const key of Object.keys(o)) {
+    if (!["view", "period", "folder"].includes(key)) throw new Error(`unknown option '${key}'`);
+  }
+  if (o.view != null && !VIEWS.includes(o.view as View)) throw new Error(`view must be one of ${VIEWS.join(", ")}`);
+  if (o.period != null && !PERIODS.includes(o.period as Period)) throw new Error(`period must be one of ${PERIODS.join(", ")}`);
+  const noteFolder = notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "";
+  return {
+    view: o.view as View | undefined,
+    period: (o.period as Period | undefined) ?? "month",
+    folder: String(o.folder ?? noteFolder).replace(/\/+$/, ""),
+  };
+}
+
+class FinBlock extends MarkdownRenderChild {
+  private generation = 0;
+  private plugin: FinBudgeting;
+  private source: string;
+  private notePath: string;
+  private prefix = "";
+
+  constructor(el: HTMLElement, plugin: FinBudgeting, source: string, notePath: string) {
+    super(el);
+    this.plugin = plugin;
+    this.source = source;
+    this.notePath = notePath;
+  }
+
+  onload() {
+    const refresh = debounce(() => void this.render(), 300, true);
+    const inFolder = (path: string) => path.endsWith(".md") && path.startsWith(this.prefix);
+    const vault = this.plugin.app.vault;
+    const onChange = (f: TAbstractFile) => { if (inFolder(f.path)) refresh(); };
+    this.registerEvent(vault.on("modify", onChange));
+    this.registerEvent(vault.on("create", onChange));
+    this.registerEvent(vault.on("delete", onChange));
+    this.registerEvent(vault.on("rename", (f, oldPath) => { if (inFolder(f.path) || inFolder(oldPath)) refresh(); }));
+    void this.render();
+  }
+
+  private async render() {
+    const generation = ++this.generation;
+    const root = createDiv({ cls: "fin" });
+    try {
+      const options = parseOptions(this.source, this.notePath);
+      this.prefix = options.folder ? options.folder + "/" : "";
+      const vault = this.plugin.app.vault;
+      const files = vault.getMarkdownFiles().filter(f => f.path.startsWith(this.prefix));
+      const texts = await Promise.all(files.map(f => vault.cachedRead(f)));
+      if (generation !== this.generation) return;
+
+      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables > 0);
+      const errors = parsed.flatMap(p => p.budget.errors);
+      if (parsed.length === 0) {
+        error(root, [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
+      } else if (errors.length) {
+        error(root, errors);
+      } else {
+        const entries = parsed.flatMap(p => p.budget.entries);
+        const updated = Math.max(...parsed.map(p => p.file.stat.mtime));
+        const r = new Renderer(root, this.plugin.settings.currency);
+        const views: View[] = options.view ? [options.view] : [...VIEWS];
+        for (const view of views) {
+          if (view === "overview") r.overview(entries, options.period, updated);
+          if (view === "expenses") r.groups(entries, options.period, "expense");
+          if (view === "savings") r.groups(entries, options.period, "savings");
+          if (view === "sources") r.sources(parsed.map(p => p.file.path));
+        }
+      }
+    } catch (e) {
+      error(root, [e instanceof Error ? e.message : String(e)]);
+    }
+    if (generation === this.generation) this.containerEl.replaceChildren(root);
+  }
+}
+
+function error(root: HTMLElement, messages: string[]) {
+  const box = root.createDiv({ cls: "fin-errors" });
+  box.createEl("strong", { text: `fin: ${messages.length} problem${messages.length === 1 ? "" : "s"}` });
+  const ul = box.createEl("ul");
+  for (const m of messages) ul.createEl("li", { text: m });
+}
+
+// classList rejects empty tokens, so conditional classes are filtered first.
+const classes = (...cls: (string | false | undefined)[]) => cls.filter((c): c is string => !!c);
+
+interface LineOptions {
+  of?: number;
+  tone?: "income" | "expense" | "savings" | "shared" | "positive" | "negative";
+  bold?: boolean;
+  dim?: boolean;
+  indent?: boolean;
+}
+
+class Renderer {
+  private root: HTMLElement;
+  private money: Intl.NumberFormat;
+  private percent = new Intl.NumberFormat(undefined, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+  constructor(root: HTMLElement, currency: string) {
+    this.root = root;
+    this.money = new Intl.NumberFormat(undefined, currency
+      ? { style: "currency", currency }
+      : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  // Drops the space between amount and symbol (12,34 € -> 12,34€) to save width on phones.
+  private fmt(n: number): string {
+    const parts = this.money.formatToParts(n);
+    return parts.filter((p, i) => !(p.type === "literal" && /^\s+$/.test(p.value)
+      && (parts[i - 1]?.type === "currency" || parts[i + 1]?.type === "currency"))).map(p => p.value).join("");
+  }
+
+  private line(parent: HTMLElement, label: string, values: number[], o: LineOptions = {}) {
+    const row = parent.createDiv({ cls: classes("fin-line", o.bold && "is-bold", o.dim && "is-dim", o.indent && "is-indent") });
+    row.createDiv({ cls: "fin-label", text: label });
+    for (const v of values) row.createDiv({ cls: classes("fin-value", o.tone && `fin-${o.tone}`), text: this.fmt(v) });
+    row.createDiv({ cls: "fin-pct", text: o.of ? this.percent.format(values[0] / o.of) : "" });
+  }
+
+  private bar(parent: HTMLElement, value: number, total: number, tone: "expense" | "savings") {
+    const fill = parent.createDiv({ cls: "fin-bar" }).createDiv({ cls: `fin-bar-fill fin-${tone}` });
+    fill.setCssProps({ "--fin-fill": `${total > 0 ? Math.min(100, Math.max(0, (value / total) * 100)) : 0}%` });
+  }
+
+  overview(entries: Entry[], period: Period, updated: number) {
+    const months = period === "both" ? [1, 12] : [period === "year" ? 12 : 1];
+    const cols = months.map(m => summarize(entries, m));
+    const v = (key: keyof Summary) => cols.map(c => c[key] as number);
+    const { income, unallocated } = cols[0];
+    const hasShared = entries.some(e => e.shared);
+
+    const section = this.root.createDiv({ cls: "fin-section" });
+    const header = section.createDiv({ cls: "fin-header" });
+    header.createSpan({ cls: "fin-title", text: period === "both" ? "Overview" : `${period === "year" ? "Yearly" : "Monthly"} overview` });
+    header.createSpan({ cls: "fin-stamp", text: `Updated ${stamp(updated)}` });
+    if (period === "both") {
+      const head = section.createDiv({ cls: "fin-line fin-columns" });
+      head.createDiv({ cls: "fin-label" });
+      head.createDiv({ cls: "fin-value", text: "Monthly" });
+      head.createDiv({ cls: "fin-value", text: "Yearly" });
+      head.createDiv({ cls: "fin-pct" });
+    }
+
+    this.line(section, "Income", v("income"), { tone: "income", bold: true });
+    this.line(section, "Expenses", v("expense"), { of: income, tone: "expense", bold: true });
+    if (hasShared) {
+      this.line(section, "Personal", v("personal"), { of: income, indent: true, dim: true });
+      this.line(section, "Shared", v("shared"), { of: income, indent: true, tone: "shared" });
+    }
+    this.line(section, "Savings", v("savings"), { of: income, tone: "savings", bold: true });
+    section.createEl("hr", { cls: "fin-separator" });
+    this.line(section, "Unallocated", v("unallocated"), { tone: unallocated >= 0 ? "positive" : "negative", bold: true });
+    if (hasShared) this.line(section, "Shared transfer", v("sharedTransfer"), { tone: "shared", dim: true });
+  }
+
+  groups(entries: Entry[], period: Period, kind: "expense" | "savings") {
+    const months = period === "year" ? 12 : 1;
+    const s = summarize(entries, months);
+    const [list, total, title] = kind === "expense"
+      ? [s.expenses, s.income, "expenses by category"]
+      : [s.savingsGroups, s.savings, "savings by category"];
+    const details = this.root.createEl("details", { cls: "fin-details" });
+    details.createEl("summary", { cls: `fin-${kind}`, text: `${months === 12 ? "Yearly" : "Monthly"} ${title}` });
+    const content = details.createDiv({ cls: "fin-details-content" });
+    for (const g of list) this.group(content, g, total, kind);
+  }
+
+  private group(parent: HTMLElement, g: Group, total: number, kind: "expense" | "savings") {
+    const wrap = parent.createDiv({ cls: "fin-group" });
+    this.line(wrap, g.name, [g.amount], { of: total, tone: kind, bold: true });
+    this.bar(wrap, g.amount, total, kind);
+    if (g.items.length > 1 || g.items[0].name !== "") {
+      for (const it of g.items) this.line(wrap, it.name || "—", [it.amount], { of: total, indent: true, dim: true });
+    }
+  }
+
+  sources(paths: string[]) {
+    const details = this.root.createEl("details", { cls: "fin-details fin-sources" });
+    details.createEl("summary", { text: `${paths.length} source file${paths.length === 1 ? "" : "s"}` });
+    const ul = details.createEl("ul");
+    for (const p of paths) ul.createEl("li", { text: p });
+  }
+}
+
+// Absolute, so it never goes stale between re-renders: a time today, a date otherwise.
+function stamp(ts: number): string {
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+class FinSettingTab extends PluginSettingTab {
+  private plugin: FinBudgeting;
+
+  constructor(app: App, plugin: FinBudgeting) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    this.containerEl.empty();
+    new Setting(this.containerEl)
+      .setName("Currency")
+      .setDesc("ISO 4217 code such as EUR or USD. Leave empty for plain numbers.")
+      .addText(t => t.setPlaceholder("EUR").setValue(this.plugin.settings.currency).onChange(async value => {
+        const code = value.trim().toUpperCase();
+        try {
+          if (code) new Intl.NumberFormat(undefined, { style: "currency", currency: code });
+          this.plugin.settings.currency = code;
+          await this.plugin.saveSettings();
+        } catch {
+          // Ignore partial input until it forms a valid code.
+        }
+      }));
+  }
+}
