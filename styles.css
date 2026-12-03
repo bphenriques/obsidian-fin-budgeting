@@ -72,12 +72,6 @@
 .fin-details-content { margin-top: 8px; }
 .fin-group { margin-bottom: 10px; }
 
-.fin-sources, .fin-sources summary {
-  color: var(--text-muted);
-  font-size: var(--fin-faint-size);
-  font-weight: normal;
-}
-
 .fin-errors { color: var(--text-error); margin-bottom: 12px; }
 
 .fin-income, .fin-positive { color: var(--color-green); }

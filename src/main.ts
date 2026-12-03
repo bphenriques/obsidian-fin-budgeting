@@ -7,7 +7,7 @@ interface Settings {
 
 const DEFAULT_SETTINGS: Settings = { currency: "" };
 
-const VIEWS = ["overview", "expenses", "savings", "sources"] as const;
+const VIEWS = ["overview", "expenses", "savings"] as const;
 const PERIODS = ["month", "year", "both"] as const;
 type View = (typeof VIEWS)[number];
 type Period = (typeof PERIODS)[number];
@@ -53,6 +53,8 @@ function parseOptions(source: string, notePath: string): Options {
 
 class FinBlock extends MarkdownRenderChild {
   private generation = 0;
+  // Which details sections the user expanded, so a refresh does not collapse them.
+  private open = new Set<string>();
   private plugin: FinBudgeting;
   private source: string;
   private notePath: string;
@@ -88,22 +90,21 @@ class FinBlock extends MarkdownRenderChild {
       const texts = await Promise.all(files.map(f => vault.cachedRead(f)));
       if (generation !== this.generation) return;
 
-      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables > 0);
+      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables > 0 || p.budget.errors.length > 0);
       const errors = parsed.flatMap(p => p.budget.errors);
       if (parsed.length === 0) {
         error(root, [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
-      } else if (errors.length) {
-        error(root, errors);
       } else {
+        // Problems are listed above the totals rather than hiding them: rows with errors are left out.
+        if (errors.length) error(root, errors, "totals leave these rows out");
         const entries = parsed.flatMap(p => p.budget.entries);
         const updated = Math.max(...parsed.map(p => p.file.stat.mtime));
-        const r = new Renderer(root, this.plugin.settings.currency);
+        const r = new Renderer(root, this.plugin.settings.currency, this.open);
         const views: View[] = options.view ? [options.view] : [...VIEWS];
         for (const view of views) {
           if (view === "overview") r.overview(entries, options.period, updated);
           if (view === "expenses") r.groups(entries, options.period, "expense");
           if (view === "savings") r.groups(entries, options.period, "savings");
-          if (view === "sources") r.sources(parsed.map(p => p.file.path));
         }
       }
     } catch (e) {
@@ -113,9 +114,10 @@ class FinBlock extends MarkdownRenderChild {
   }
 }
 
-function error(root: HTMLElement, messages: string[]) {
+function error(root: HTMLElement, messages: string[], note?: string) {
   const box = root.createDiv({ cls: "fin-errors" });
-  box.createEl("strong", { text: `fin: ${messages.length} problem${messages.length === 1 ? "" : "s"}` });
+  const count = `${messages.length} problem${messages.length === 1 ? "" : "s"}`;
+  box.createEl("strong", { text: note ? `fin: ${count}, ${note}` : `fin: ${count}` });
   const ul = box.createEl("ul");
   for (const m of messages) ul.createEl("li", { text: m });
 }
@@ -135,9 +137,11 @@ class Renderer {
   private root: HTMLElement;
   private money: Intl.NumberFormat;
   private percent = new Intl.NumberFormat(undefined, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  private open: Set<string>;
 
-  constructor(root: HTMLElement, currency: string) {
+  constructor(root: HTMLElement, currency: string, open: Set<string>) {
     this.root = root;
+    this.open = open;
     this.money = new Intl.NumberFormat(undefined, currency
       ? { style: "currency", currency }
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -200,6 +204,8 @@ class Renderer {
       ? [s.expenses, s.income, "expenses by category"]
       : [s.savingsGroups, s.savings, "savings by category"];
     const details = this.root.createEl("details", { cls: "fin-details" });
+    details.open = this.open.has(kind);
+    details.addEventListener("toggle", () => { if (details.open) this.open.add(kind); else this.open.delete(kind); });
     details.createEl("summary", { cls: `fin-${kind}`, text: `${months === 12 ? "Yearly" : "Monthly"} ${title}` });
     const content = details.createDiv({ cls: "fin-details-content" });
     for (const g of list) this.group(content, g, total, kind);
@@ -212,13 +218,6 @@ class Renderer {
     if (g.items.length > 1 || g.items[0].name !== "") {
       for (const it of g.items) this.line(wrap, it.name || "—", [it.amount], { of: total, indent: true, dim: true });
     }
-  }
-
-  sources(paths: string[]) {
-    const details = this.root.createEl("details", { cls: "fin-details fin-sources" });
-    details.createEl("summary", { text: `${paths.length} source file${paths.length === 1 ? "" : "s"}` });
-    const ul = details.createEl("ul");
-    for (const p of paths) ul.createEl("li", { text: p });
   }
 }
 

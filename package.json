@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --format=cjs --platform=browser --target=es2020 --external:obsidian --outfile=main.js",
+    "build": "esbuild src/main.ts --bundle --format=cjs --platform=browser --target=es2022 --external:obsidian --outfile=main.js",
     "check": "tsc",
     "test": "node --test src/*.test.ts"
   },

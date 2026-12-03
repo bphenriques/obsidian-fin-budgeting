@@ -5,6 +5,8 @@ goes each month and year. It does not track transactions.
 
 Notes hold only data; a `fin` code block renders the totals and refreshes as you edit.
 
+![Overview and expenses by category, with made-up figures](docs/screenshot.png)
+
 ## Example
 
 Put a marker above a table. Marker keys are defaults for rows that leave that column empty.
@@ -12,11 +14,11 @@ Put a marker above a table. Marker keys are defaults for rows that leave that co
 ```markdown
 <!-- fin:budget type=expense frequency=monthly -->
 
-| Category      | Description | Amount | Frequency | Split |
-| ------------- | ----------- | -----: | --------- | ----- |
-| Home > Rent   | Rent        |   1200 |           | 0.5   |
-| Home > Tax    | Property    |    600 | yearly    | 0.5   |
-| Car > Fuel    | Fuel        |     60 |           |       |
+| Category    | Amount | Frequency | Split |
+| ----------- | -----: | --------- | ----- |
+| Home > Rent |   1200 |           | 0.5   |
+| Home > Tax  |    600 | yearly    | 0.5   |
+| Car > Fuel  |     60 |           |       |
 ```
 
 Then, anywhere in the same folder:
@@ -27,7 +29,7 @@ Then, anywhere in the same folder:
 ````
 
 This renders an overview (income, expenses, savings, unallocated), expenses and savings by category, and
-the source notes.
+a problems list if any row is invalid.
 
 ## Format
 
@@ -39,12 +41,13 @@ the source notes.
 | Category | `Parent > Child` groups under the parent |
 | Amount | `1234.56`, `1.234,56`, `1 234` or with a currency symbol. `1.234` is ambiguous and rejected |
 
-Category and amount are required. Other columns are free-form.
+Category and amount are required. Other columns are free-form. An empty cell takes the marker's default,
+so a row cannot opt out of a table's `split`: keep shared and personal rows in separate tables.
 
 ## Block options
 
 ```fin
-view: overview      # overview, expenses, savings or sources; omit for all
+view: overview      # overview, expenses or savings; omit for all
 period: both        # month (default), year or both
 folder: finance     # defaults to the note's folder
 ```

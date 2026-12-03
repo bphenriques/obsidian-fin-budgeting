@@ -86,6 +86,11 @@ const invalid: [string, string, string][] = [
   ["split on income", table(1, "type=income frequency=monthly split=0.5"), "split does not apply to income"],
   ["unknown marker key", table(1, "type=expense frequency=monthly split-joint=0.5"), "unknown marker key 'split-joint'"],
   ["near-miss split column", `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount | Split Joint |\n| - | - | - |\n| X | 1 | 0.5 |\n`, "unknown column 'split joint'"],
+  ["misspelt marker", "<!-- fin:budgets type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| X | 1 |\n", "malformed marker"],
+  ["spaced marker key", "<!-- fin:budget type = expense -->\n| Category | Amount |\n| - | - |\n| X | 1 |\n", "malformed marker"],
+  ["missing delimiter row", "<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| X | 1 |\n| Y | 2 |\n", "delimiter row"],
+  ["near-miss frequency column", `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount | Freq |\n| - | - | - |\n| X | 1 | yearly |\n`, "unknown column 'freq', use 'frequency'"],
+  ["near-miss type column", `<!-- fin:budget frequency=monthly -->\n| Category | Amount | Types |\n| - | - | - |\n| X | 1 | expense |\n`, "unknown column 'types', use 'type'"],
   ["cell count", `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| X | 1 | extra |\n`, "3 cells, header has 2"],
   ["no table", "<!-- fin:budget type=expense -->\n\ntext\n", "not followed by a table"],
 ];

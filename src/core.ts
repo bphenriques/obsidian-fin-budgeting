@@ -38,6 +38,8 @@ const MONTHS: Record<Frequency, number> = { monthly: 1, quarterly: 3, yearly: 12
 const KINDS = new Set<string>(["income", "expense", "savings"]);
 const MARKER_KEYS = new Set(["type", "frequency", "split"]);
 const MARKER_RE = /^\s*<!--\s*fin:budget((?:\s+\S+=\S+)*)\s*-->\s*$/i;
+const DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const NEAR_MISS = ["type", "frequency", "split"];
 
 // Accepts 1234.5, 1234,5, 1.234,56, 1,234.56, 1 234 and currency symbols. A single separator followed by
 // exactly three digits (1.234, 1,234) is ambiguous between decimals and grouping, so it is rejected.
@@ -87,8 +89,12 @@ export function parse(text: string, source: string): Budget {
 
   for (let i = 0; i < lines.length; i++) {
     const marker = MARKER_RE.exec(lines[i]);
-    if (!marker) continue;
     const at = `${source}:${i + 1}`;
+    if (!marker) {
+      // A typo in a marker would otherwise drop its whole table from the totals without a word.
+      if (/^\s*<!--.*fin:budget/i.test(lines[i])) errors.push(`${at}: malformed marker, expected <!-- fin:budget key=value ... -->`);
+      continue;
+    }
 
     const defaults: Record<string, string> = {};
     for (const kv of marker[1].trim().split(/\s+/).filter(Boolean)) {
@@ -105,15 +111,21 @@ export function parse(text: string, source: string): Budget {
       errors.push(`${at}: marker is not followed by a table`);
       continue;
     }
+    if (!DELIMITER_RE.test(table[1])) {
+      errors.push(`${at}: the table's second line must be the | --- | delimiter row`);
+      continue;
+    }
     tables++;
 
     const header = cells(table[0]).map(h => h.toLowerCase());
     for (const col of ["category", "amount"]) {
       if (!header.includes(col) && !(col in defaults)) errors.push(`${at}: missing column '${col}'`);
     }
-    // Other columns are free-form notes, but a near-miss split column would silently count as personal.
-    for (const col of header.filter(h => h.startsWith("split") && h !== "split")) {
-      errors.push(`${at}: unknown column '${col}', use 'split'`);
+    // Other columns are free-form notes, but a near-miss of a known one would be silently ignored
+    // (a "Freq" column would count yearly amounts as monthly).
+    for (const col of header) {
+      const known = NEAR_MISS.find(k => col !== k && col.startsWith(k.slice(0, 4)));
+      if (known) errors.push(`${at}: unknown column '${col}', use '${known}'`);
     }
 
     table.slice(2).forEach((line, r) => {
