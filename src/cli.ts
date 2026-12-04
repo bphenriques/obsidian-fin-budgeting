@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Entry, type Summary, type Table, cellSpans, monthlyOf, parse, parseAmount, summarize } from "./core.ts";
 
-const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>]
+const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>] [--json]
   summary [--period month|year|both] [--adjust <entry>=<amount|+delta|-delta>]...
   entries [query]
   set <entry> <amount> --category <category>
@@ -11,7 +11,8 @@ const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>]
       [--description <text>] [--type <type>] [--frequency <frequency>] [--split <share>]
   remove <entry> --category <category>
 
-<entry> is the path:line id that \`entries\` prints. --dir defaults to $FIN_DIR, then the current folder.`;
+<entry> is the path:line id that \`entries\` prints. --dir defaults to $FIN_DIR, then the current folder.
+--json prints the same results as JSON for programs, with amounts as plain numbers.`;
 
 class Usage extends Error {}
 
@@ -31,6 +32,16 @@ function load(dir: string, path: string, text = readFileSync(join(dir, path), "u
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const fullCategory = (e: Entry) => (e.sub ? `${e.category} > ${e.sub}` : e.category);
+
+// The JSON contract: plain numbers and row ids, for programs that compose their own text.
+const figures = (s: Summary) => ({
+  income: s.income, expense: s.expense, savings: s.savings, personal: s.personal,
+  shared: s.shared, sharedTransfer: s.sharedTransfer, unallocated: s.unallocated,
+});
+const rowOf = (e: Entry) => ({
+  id: `${e.source}:${e.line}`, category: fullCategory(e), description: e.description, amount: e.amount,
+  frequency: e.frequency, kind: e.kind, split: e.split, monthly: e.monthly,
+});
 
 function signed(raw: string, current: number): number {
   const delta = /^[+-]/.test(raw);
@@ -89,12 +100,18 @@ function compare(before: Entry[], after: Entry[], labels: string[], fmt: (n: num
   return totals([summarize(before), summarize(after)], labels, [...before, ...after].some(e => e.shared), fmt);
 }
 
-function write(dir: string, notes: Note[], note: Note, lines: string[], done: string, fmt: (n: number) => string): string {
+function write(dir: string, notes: Note[], note: Note, lines: string[]) {
   const after = load(dir, note.path, lines.join("\n"));
   const fresh = after.errors.filter(e => !note.errors.includes(e));
   if (fresh.length) throw new Usage(`not saved, the change would add problems:\n${fresh.map(e => `  ${e}`).join("\n")}`);
   writeFileSync(join(dir, note.path), after.text);
-  return `${done}\n\n${compare(notes.flatMap(n => n.entries), notes.flatMap(n => (n === note ? after : n).entries), ["Before /mo", "After /mo"], fmt)}`;
+  return { saved: after, before: notes.flatMap(n => n.entries), after: notes.flatMap(n => (n === note ? after : n).entries) };
+}
+
+function report(json: boolean, done: string, data: object, change: { before: Entry[]; after: Entry[] }, fmt: (n: number) => string): string {
+  return json
+    ? JSON.stringify({ ...data, before: figures(summarize(change.before)), after: figures(summarize(change.after)) })
+    : `${done}\n\n${compare(change.before, change.after, ["Before /mo", "After /mo"], fmt)}`;
 }
 
 export function main(argv: string[]): string {
@@ -113,11 +130,13 @@ export function main(argv: string[]): string {
       type: { type: "string" },
       frequency: { type: "string" },
       split: { type: "string" },
+      json: { type: "boolean", default: false },
     },
   });
   const [command, ...args] = positionals;
   const dir = values.dir;
   const fmt = money(values.currency);
+  const json = values.json;
   const notes = notesIn(dir).map(p => load(dir, p)).filter(n => n.tables.length || n.errors.length);
   const entries = notes.flatMap(n => n.entries);
   const errors = notes.flatMap(n => n.errors);
@@ -132,21 +151,26 @@ export function main(argv: string[]): string {
           const id = spec.slice(0, eq);
           const target = changed.find(e => `${e.source}:${e.line}` === id);
           if (!target) throw new Usage(`no budget row at ${id}`);
-          const before = target.amount;
+          const before = target.amount, row = rowOf(target);
           target.amount = signed(spec.slice(eq + 1), before);
           target.monthly = monthlyOf(target.amount, target.frequency, target.split);
-          return `  ${id} '${fullCategory(target)}': ${fmt(before)} -> ${fmt(target.amount)} ${target.frequency}`;
+          return { row, amount: target.amount, text: `  ${id} '${fullCategory(target)}': ${fmt(before)} -> ${fmt(target.amount)} ${target.frequency}` };
         });
-        return `What if (nothing saved):\n${lines.join("\n")}\n\n${compare(entries, changed, ["Now /mo", "With change /mo"], fmt)}${problems(errors)}`;
+        if (json) {
+          return JSON.stringify({ changes: lines.map(({ row, amount }) => ({ row, amount })), now: figures(summarize(entries)), next: figures(summarize(changed)), problems: errors });
+        }
+        return `What if (nothing saved):\n${lines.map(l => l.text).join("\n")}\n\n${compare(entries, changed, ["Now /mo", "With change /mo"], fmt)}${problems(errors)}`;
       }
       const months = { month: [1], year: [12], both: [1, 12] }[values.period];
       if (!months) throw new Usage("--period must be month, year or both");
+      if (json) return JSON.stringify({ month: figures(summarize(entries)), year: figures(summarize(entries, 12)), problems: errors });
       const labels = { month: ["Monthly"], year: ["Yearly"], both: ["Monthly", "Yearly"] }[values.period]!;
       return totals(months.map(m => summarize(entries, m)), labels, entries.some(e => e.shared), fmt) + problems(errors);
     }
     case "entries": {
       const query = fold(args.join(" "));
       const hits = entries.filter(e => fold(`${fullCategory(e)} ${e.description} ${e.source}`).includes(query));
+      if (json) return JSON.stringify(hits.map(rowOf));
       if (!hits.length) return `No budget rows match '${args.join(" ")}'.`;
       return hits.map(e => {
         const extra = [e.split != null && `split ${e.split}`, (e.frequency !== "monthly" || e.split != null) && `${fmt(e.monthly)}/mo`].filter(Boolean);
@@ -165,7 +189,9 @@ export function main(argv: string[]): string {
       const right = cellSpans(lines[table.headerLine])[column]?.text.endsWith(":") ?? false;
       const row = lines[entry.line - 1];
       lines[entry.line - 1] = row.slice(0, cell.start) + fit(amountText(value, lines, table), cell.end - cell.start, right) + row.slice(cell.end);
-      return write(dir, notes, note, lines, `Set ${id} '${fullCategory(entry)}': ${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}.`, fmt);
+      const change = write(dir, notes, note, lines);
+      return report(json, `Set ${id} '${fullCategory(entry)}': ${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}.`,
+        { set: rowOf(change.saved.entries.find(e => e.line === entry.line)!), from: entry.amount }, change, fmt);
     }
     case "add": {
       const [path] = args;
@@ -191,7 +217,9 @@ export function main(argv: string[]): string {
       const delimiter = cellSpans(lines[table.headerLine]);
       const row = `|${table.header.map((h, k) => fit(fields[h] ?? "", delimiter[k].end - delimiter[k].start, delimiter[k].text.endsWith(":"))).join("|")}|`;
       lines.splice(table.end, 0, row);
-      return write(dir, notes, note, lines, `Added ${path}:${table.end + 1} '${values.category}': ${fmt(amount)}.`, fmt);
+      const change = write(dir, notes, note, lines);
+      return report(json, `Added ${path}:${table.end + 1} '${values.category}': ${fmt(amount)}.`,
+        { added: rowOf(change.saved.entries.find(e => e.line === table.end + 1)!) }, change, fmt);
     }
     case "remove": {
       const [id] = args;
@@ -199,7 +227,8 @@ export function main(argv: string[]): string {
       const { note, entry } = findEntry(notes, id, values.category);
       const lines = note.text.split("\n");
       lines.splice(entry.line - 1, 1);
-      return write(dir, notes, note, lines, `Removed ${id} '${fullCategory(entry)}' (${fmt(entry.amount)} ${entry.frequency}).`, fmt);
+      const change = write(dir, notes, note, lines);
+      return report(json, `Removed ${id} '${fullCategory(entry)}' (${fmt(entry.amount)} ${entry.frequency}).`, { removed: rowOf(entry) }, change, fmt);
     }
     default:
       throw new Usage(USAGE);

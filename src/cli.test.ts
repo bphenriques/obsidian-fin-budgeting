@@ -85,3 +85,17 @@ test("remove deletes the row", () => {
   assert.equal(code, 0);
   assert.doesNotMatch(note(dir), /Groceries/);
 });
+
+test("--json gives programs plain numbers and row ids", () => {
+  const dir = vault();
+  const summary = JSON.parse(fin(dir, "summary", "--json").out);
+  assert.equal(summary.month.unallocated, 415);
+  assert.equal(summary.year.sharedTransfer, 3330);
+  assert.deepEqual(summary.problems, []);
+  const [rent] = JSON.parse(fin(dir, "entries", "rent", "--json").out);
+  assert.deepEqual(rent, { id: "budget.md:18", category: "Home > Rent", description: "Rent", amount: 500, frequency: "monthly", kind: "expense", split: 0.5, monthly: 250 });
+  const set = JSON.parse(fin(dir, "set", rent.id, "600", "--category", rent.category, "--json").out);
+  assert.equal(set.from, 500);
+  assert.equal(set.set.amount, 600);
+  assert.equal(set.after.unallocated - set.before.unallocated, -50);
+});

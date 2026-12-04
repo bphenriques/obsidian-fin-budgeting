@@ -73,7 +73,7 @@ fin remove <entry> --category <category>
 
 `entries` prints each row's `path:line` id. The write commands take that id plus the row's category as a
 guard, keep the table aligned, refuse a change that would add a problem, and print totals before and after.
-`--adjust` answers what-if questions without saving.
+`--adjust` answers what-if questions without saving. `--json` prints the same results as JSON for programs.
 
 ## Development
 
