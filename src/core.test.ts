@@ -15,7 +15,7 @@ const errorsOf = (md: string) => parse(md, "t.md").errors;
 
 test("fixture parses without errors", () => {
   assert.deepEqual(fixture.errors, []);
-  assert.equal(fixture.tables, 5);
+  assert.equal(fixture.tables.length, 5);
 });
 
 test("monthly totals", () => {

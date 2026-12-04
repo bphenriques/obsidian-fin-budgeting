@@ -6,14 +6,28 @@ export interface Entry {
   category: string;
   sub: string;
   description: string;
+  amount: number;
+  frequency: Frequency;
+  split: number | null;
   monthly: number;
   shared: boolean;
+  source: string;
+  line: number;
+}
+
+// Line numbers are 1-based; `end` is the table's last row.
+export interface Table {
+  line: number;
+  headerLine: number;
+  end: number;
+  header: string[];
+  defaults: Record<string, string>;
 }
 
 export interface Budget {
   entries: Entry[];
   errors: string[];
-  tables: number;
+  tables: Table[];
 }
 
 export interface Group {
@@ -66,26 +80,40 @@ export function parseAmount(raw: string): number {
   return Number(sign + groups.join("") + (frac ? "." + frac : ""));
 }
 
-function cells(line: string): string[] {
-  let s = line.trim();
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  const out: string[] = [];
-  let cur = "";
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === "\\" && s[i + 1] === "|") { cur += "|"; i++; }
-    else if (s[i] === "|") { out.push(cur); cur = ""; }
-    else cur += s[i];
-  }
-  out.push(cur);
-  return out.map(c => c.trim().replaceAll("**", ""));
+export function monthlyOf(amount: number, frequency: Frequency, split: number | null): number {
+  return (amount / MONTHS[frequency]) * (split ?? 1);
 }
+
+// A cell's raw span between its pipes, so an edit can rewrite one cell and keep the row's alignment.
+export interface Cell {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export function cellSpans(line: string): Cell[] {
+  const bounds: number[] = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && line[i + 1] === "|") i++;
+    else if (line[i] === "|") bounds.push(i);
+  }
+  const first = line.search(/\S/);
+  const last = line.trimEnd().length - 1;
+  if (bounds[0] !== first) bounds.unshift(first - 1);
+  if (bounds[bounds.length - 1] !== last) bounds.push(last + 1);
+  return bounds.slice(1).map((end, k) => {
+    const start = bounds[k] + 1;
+    return { start, end, text: line.slice(start, end).trim().replaceAll("\\|", "|").replaceAll("**", "") };
+  });
+}
+
+const cells = (line: string) => cellSpans(line).map(c => c.text);
 
 export function parse(text: string, source: string): Budget {
   const lines = text.split("\n");
   const entries: Entry[] = [];
   const errors: string[] = [];
-  let tables = 0;
+  const tables: Table[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const marker = MARKER_RE.exec(lines[i]);
@@ -105,6 +133,7 @@ export function parse(text: string, source: string): Budget {
 
     let j = i + 1;
     while (j < lines.length && lines[j].trim() === "") j++;
+    const tableStart = j;
     const table: string[] = [];
     while (j < lines.length && lines[j].trim().startsWith("|")) table.push(lines[j++]);
     if (table.length < 2) {
@@ -115,9 +144,8 @@ export function parse(text: string, source: string): Budget {
       errors.push(`${at}: the table's second line must be the | --- | delimiter row`);
       continue;
     }
-    tables++;
-
     const header = cells(table[0]).map(h => h.toLowerCase());
+    tables.push({ line: i + 1, headerLine: tableStart + 1, end: tableStart + table.length, header, defaults });
     for (const col of ["category", "amount"]) {
       if (!header.includes(col) && !(col in defaults)) errors.push(`${at}: missing column '${col}'`);
     }
@@ -164,8 +192,13 @@ export function parse(text: string, source: string): Budget {
         category: top,
         sub: rest.join(" > "),
         description: rec.description ?? "",
-        monthly: (amount / MONTHS[frequency]) * (split ?? 1),
+        amount,
+        frequency,
+        split,
+        monthly: monthlyOf(amount, frequency, split),
         shared: split != null,
+        source,
+        line: tableStart + 3 + r,
       });
     });
   }

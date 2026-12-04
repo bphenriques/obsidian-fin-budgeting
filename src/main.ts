@@ -90,7 +90,7 @@ class FinBlock extends MarkdownRenderChild {
       const texts = await Promise.all(files.map(f => vault.cachedRead(f)));
       if (generation !== this.generation) return;
 
-      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables > 0 || p.budget.errors.length > 0);
+      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables.length > 0 || p.budget.errors.length > 0);
       const errors = parsed.flatMap(p => p.budget.errors);
       if (parsed.length === 0) {
         error(root, [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);

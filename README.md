@@ -59,6 +59,22 @@ The currency (ISO code, such as `EUR`) is set in the plugin settings. Numbers fo
 Not in the community store. Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): add
 `bphenriques/obsidian-fin-budgeting`.
 
+## CLI
+
+`fin` reads the same notes from a terminal or an agent's tools: `nix run github:bphenriques/obsidian-fin-budgeting -- summary --dir finance`.
+
+```text
+fin summary [--period month|year|both] [--adjust <entry>=<amount|+delta|-delta>]...
+fin entries [query]
+fin set <entry> <amount> --category <category>
+fin add <note> --under <heading> --category <category> --amount <amount> [--description ...] [--type ...] [--frequency ...] [--split ...]
+fin remove <entry> --category <category>
+```
+
+`entries` prints each row's `path:line` id. The write commands take that id plus the row's category as a
+guard, keep the table aligned, refuse a change that would add a problem, and print totals before and after.
+`--adjust` answers what-if questions without saving.
+
 ## Development
 
 ```sh
