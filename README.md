@@ -64,16 +64,19 @@ Not in the community store. Install with [BRAT](https://github.com/TfTHacker/obs
 `fin` reads the same notes from a terminal or an agent's tools: `nix run github:bphenriques/obsidian-fin-budgeting -- summary --dir finance`.
 
 ```text
-fin summary [--period month|year|both] [--adjust <entry>=<amount|+delta|-delta>]...
+fin summary [--period month|year|both] [--adjust <entry>=<amount>]...
 fin entries [query]
-fin set <entry> <amount> --category <category>
-fin add <note> --under <heading> --category <category> --amount <amount> [--description ...] [--type ...] [--frequency ...] [--split ...]
-fin remove <entry> --category <category>
+fin sections
+fin set <entry> --category <category> (--amount <amount> | --by <difference>) [--was <amount>] [--dry-run]
+fin add [<note>] --under <heading> --category <category> --amount <amount> [--description ...] [--type ...] [--frequency ...] [--split ...] [--dry-run]
+fin remove <entry> --category <category> [--was <amount>] [--dry-run]
 ```
 
 `entries` prints each row's `path:line` id. The write commands take that id plus the row's category as a
-guard, keep the table aligned, refuse a change that would add a problem, and print totals before and after.
-`--adjust` answers what-if questions without saving. `--json` prints the same results as JSON for programs.
+guard (and `--was` its amount), keep the table aligned, refuse a change that would add a problem or break out
+of its cell, and print totals before and after. Amounts are absolute (`--amount=-20` is a refund); `--by` adds a
+difference. `--dry-run` checks a change without saving it, `--adjust` answers what-if questions, and `--json`
+prints results as JSON for programs.
 
 ## Development
 

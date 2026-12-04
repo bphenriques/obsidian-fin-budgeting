@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 const cli = new URL("./cli.ts", import.meta.url).pathname;
+const fixture = readFileSync(new URL("../fixtures/budget.md", import.meta.url), "utf8");
 
-function vault(): string {
+function vault(text = fixture): string {
   const dir = mkdtempSync(join(tmpdir(), "fin-"));
-  copyFileSync(new URL("../fixtures/budget.md", import.meta.url), join(dir, "budget.md"));
+  writeFileSync(join(dir, "budget.md"), text);
   return dir;
 }
 
 function fin(dir: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [cli, ...args, "--dir", dir], { encoding: "utf8", env: { ...process.env, LANG: "C" } });
+  const r = spawnSync(process.execPath, [cli, ...args, "--dir", dir], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", LANG: "C" } });
   return { out: r.stdout, err: r.stderr, code: r.status };
 }
 
+const json = (dir: string, ...args: string[]) => JSON.parse(fin(dir, ...args, "--json").out);
 const note = (dir: string) => readFileSync(join(dir, "budget.md"), "utf8");
 
 test("summary prints monthly and yearly totals", () => {
@@ -33,68 +35,103 @@ test("entries lists rows with their ids, matching without accents", () => {
   assert.equal(out.trim().split("\n").length, 2);
 });
 
-test("what-if changes the totals but not the note", () => {
+test("sections lists the headings that hold a budget table", () => {
+  assert.deepEqual(json(vault(), "sections").map((s: { heading: string }) => s.heading),
+    ["Income", "Shared expenses", "Personal expenses", "Yearly", "Savings, with a per-row Type column"]);
+});
+
+test("what-if takes absolute amounts and changes nothing", () => {
   const dir = vault();
-  const { out } = fin(dir, "summary", "--adjust", "budget.md:18=+100");
-  assert.match(out, /Unallocated\s+415\.00\s+365\.00/);
-  assert.equal(note(dir), readFileSync(new URL("../fixtures/budget.md", import.meta.url), "utf8"));
+  assert.match(fin(dir, "summary", "--adjust", "budget.md:18=600").out, /Unallocated\s+415\.00\s+365\.00/);
+  assert.equal(json(dir, "summary", "--adjust", "budget.md:18=-100").changes[0].amount, -100);
+  assert.equal(note(dir), fixture);
 });
 
 test("set rewrites one amount and keeps the table aligned", () => {
   const dir = vault();
-  const { out, code } = fin(dir, "set", "budget.md:18", "612.5", "--category", "home > rent");
+  const { out, code } = fin(dir, "set", "budget.md:18", "--category", "home > rent", "--amount", "612.5");
   assert.equal(code, 0);
   assert.match(out, /Unallocated\s+415\.00\s+358\.75/);
   assert.match(note(dir), /^\| Home > Rent {4}\| Rent {8}\| 612\.50 \| {11}\|$/m);
 });
 
-test("set refuses a row whose category does not match", () => {
+test("set takes negative amounts and differences", () => {
   const dir = vault();
-  const { err, code } = fin(dir, "set", "budget.md:18", "600", "--category", "Groceries");
-  assert.equal(code, 2);
-  assert.match(err, /is 'Home > Rent'; pass it as --category/);
+  assert.equal(json(dir, "set", "budget.md:18", "--category=Home > Rent", "--amount=-20").set.amount, -20);
+  assert.equal(json(dir, "set", "budget.md:18", "--category=Home > Rent", "--by=-5").set.amount, -25);
 });
 
-test("add appends a row to the table under a heading", () => {
+test("set refuses a row whose category or amount changed", () => {
   const dir = vault();
-  const { out, code } = fin(dir, "add", "budget.md", "--under", "personal", "--category", "Gym", "--amount", "35");
-  assert.equal(code, 0);
+  assert.match(fin(dir, "set", "budget.md:18", "--category", "Groceries", "--amount", "600").err, /is 'Home > Rent'; pass it as --category/);
+  const { err, code } = fin(dir, "set", "budget.md:18", "--category", "Home > Rent", "--amount", "600", "--was", "450");
+  assert.equal(code, 2);
+  assert.match(err, /changed since it was read: it now holds 500/);
+  assert.equal(note(dir), fixture);
+});
+
+test("a dry run reports the change without saving it", () => {
+  const dir = vault();
+  const set = json(dir, "set", "budget.md:18", "--category", "Home > Rent", "--by", "+100", "--dry-run");
+  assert.equal(set.dryRun, true);
+  assert.equal(set.after.unallocated - set.before.unallocated, -50);
+  const added = json(dir, "add", "--under", "personal", "--category", "Gym", "--amount", "35", "--dry-run");
+  assert.equal(added.added.amount, 35);
+  assert.equal(note(dir), fixture);
+});
+
+test("add finds the section across notes, preferring an exact heading", () => {
+  const dir = vault();
+  writeFileSync(join(dir, "extra.md"), "## Personal expenses extra\n<!-- fin:budget type=expense frequency=monthly -->\n\n| Category | Amount |\n| --- | ---: |\n| X | 1 |\n");
+  const { out, code } = fin(dir, "add", "--under", "personal expenses", "--category", "Gym", "--amount", "35");
+  assert.equal(code, 0, out);
   assert.match(out, /^Added budget\.md:27 'Gym'/);
   assert.match(note(dir), /\| Groceries \| Groceries {3}\| {4}200 \|\n\| Gym {7}\| {13}\| {5}35 \|/);
+  assert.match(fin(dir, "add", "--under", "personal", "--category", "Y", "--amount", "1").err, /matches 2 sections/);
 });
 
-test("add refuses a row that would add a problem", () => {
+test("add keeps values inside their cell", () => {
   const dir = vault();
-  const { err, code } = fin(dir, "add", "budget.md", "--under", "savings", "--category", "X", "--amount", "5", "--type", "bogus");
-  assert.equal(code, 2);
-  assert.match(err, /not saved, the change would add problems/);
-  assert.doesNotMatch(note(dir), /\| X /);
+  assert.match(fin(dir, "add", "--under", "personal", "--category", "X", "--amount", "5", "--description", "a\n\n```js").err, /cannot contain line breaks/);
+  assert.equal(note(dir), fixture);
+  assert.equal(json(dir, "add", "--under", "personal", "--category", "X", "--amount", "5", "--description", "A | B").added.description, "A | B");
 });
 
-test("add refuses a value the table has no column for", () => {
+test("add refuses a row that would add a problem, or a column the table lacks", () => {
   const dir = vault();
-  const { err, code } = fin(dir, "add", "budget.md", "--under", "personal", "--category", "X", "--amount", "5", "--split", "0.5");
-  assert.equal(code, 2);
-  assert.match(err, /has no split column/);
-  assert.doesNotMatch(note(dir), /\| X /);
+  assert.match(fin(dir, "add", "--under", "savings", "--category", "X", "--amount", "5", "--type", "bogus").err, /would add problems/);
+  assert.match(fin(dir, "add", "--under", "personal", "--category", "X", "--amount", "5", "--split", "0.5").err, /has no split column/);
+  assert.equal(note(dir), fixture);
+});
+
+test("an existing problem elsewhere does not block changes", () => {
+  const broken = fixture.replace("| Insurance | Insurance   |     90 |", "| Insurance | Insurance   | 1.234 |");
+  const dir = vault(broken);
+  assert.equal(fin(dir, "add", "--under", "personal", "--category", "Gym", "--amount", "35").code, 0);
+  assert.equal(fin(dir, "remove", "budget.md:26", "--category", "groceries").code, 0);
+});
+
+test("add keeps a note's CRLF line endings", () => {
+  const dir = vault(fixture.replaceAll("\n", "\r\n"));
+  assert.equal(fin(dir, "add", "--under", "personal", "--category", "Gym", "--amount", "35").code, 0);
+  assert.doesNotMatch(note(dir), /[^\r]\n/);
 });
 
 test("remove deletes the row", () => {
   const dir = vault();
-  const { code } = fin(dir, "remove", "budget.md:26", "--category", "groceries");
-  assert.equal(code, 0);
+  assert.equal(fin(dir, "remove", "budget.md:26", "--category", "groceries", "--was", "200").code, 0);
   assert.doesNotMatch(note(dir), /Groceries/);
 });
 
 test("--json gives programs plain numbers and row ids", () => {
   const dir = vault();
-  const summary = JSON.parse(fin(dir, "summary", "--json").out);
+  const summary = json(dir, "summary");
   assert.equal(summary.month.unallocated, 415);
   assert.equal(summary.year.sharedTransfer, 3330);
   assert.deepEqual(summary.problems, []);
-  const [rent] = JSON.parse(fin(dir, "entries", "rent", "--json").out);
+  const [rent] = json(dir, "entries", "rent");
   assert.deepEqual(rent, { id: "budget.md:18", category: "Home > Rent", description: "Rent", amount: 500, frequency: "monthly", kind: "expense", split: 0.5, monthly: 250 });
-  const set = JSON.parse(fin(dir, "set", rent.id, "600", "--category", rent.category, "--json").out);
+  const set = json(dir, "set", rent.id, "--category", rent.category, "--amount", "600");
   assert.equal(set.from, 500);
   assert.equal(set.set.amount, 600);
   assert.equal(set.after.unallocated - set.before.unallocated, -50);
