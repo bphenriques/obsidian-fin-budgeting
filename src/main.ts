@@ -2,7 +2,7 @@ import {
   App, Editor, type EditorPosition, EditorSuggest, type EditorSuggestContext, type EditorSuggestTriggerInfo,
   MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml,
 } from "obsidian";
-import { type Entry, type Group, type Summary, byCategory, bySection, cellSpans, fold, parse, summarize, variants } from "./core.ts";
+import { type Entry, type Group, type Summary, byCategory, bySection, cellSpans, fold, fullCategory, noteName, parse, summarize, variants } from "./core.ts";
 
 interface Settings {
   currency: string;
@@ -32,7 +32,7 @@ export default class FinBudgeting extends Plugin {
     });
     const suggest = new CategorySuggest(this.app);
     this.registerEditorSuggest(suggest);
-    this.registerEvent(this.app.vault.on("modify", () => suggest.forget()));
+    this.registerEvent(this.app.vault.on("modify", f => suggest.forget(f.parent?.path ?? "")));
   }
 
   async saveSettings() {
@@ -101,7 +101,6 @@ class FinBlock extends MarkdownRenderChild {
       if (parsed.length === 0) {
         notice(root, "1 problem", [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
       } else {
-        // Problems are listed above the totals rather than hiding them: rows with errors are left out.
         if (errors.length) notice(root, `${errors.length} problem${errors.length === 1 ? "" : "s"}, totals leave these rows out`, errors);
         const entries = parsed.flatMap(p => p.budget.entries);
         const spellings = variants(entries);
@@ -180,7 +179,7 @@ class Renderer {
     const cols = months.map(m => summarize(entries, m));
     const v = (key: keyof Summary) => cols.map(c => c[key] as number);
     const { income, unallocated } = cols[0];
-    const hasShared = entries.some(e => e.shared);
+    const hasShared = entries.some(e => e.split != null);
 
     const section = this.root.createDiv({ cls: "fin-section" });
     const header = section.createDiv({ cls: "fin-header" });
@@ -205,7 +204,6 @@ class Renderer {
     }
     this.line(section, "Savings", v("savings"), { of: income, tone: "savings", bold: true });
     section.createEl("hr", { cls: "fin-separator" });
-    // Shared expenses plus shared savings: what goes to the joint account.
     if (hasShared) this.line(section, "To the joint account", v("sharedTransfer"), { tone: "shared" });
     if (cols[0].setAside) this.line(section, "Set aside for non-monthly bills", v("setAside"), { dim: true });
   }
@@ -232,9 +230,8 @@ class Renderer {
     const found = bySection(entries, months);
     const content = this.details("sections", `${months === 12 ? "Yearly" : "Monthly"} by section`);
     for (const s of found) {
-      const repeated = found.filter(o => o.name === s.name).length > 1;
-      const note = s.source.replace(/^.*\//, "").replace(/\.md$/, "");
-      this.line(content, repeated ? `${s.name} (${note})` : s.name, [s.amount]);
+      const repeated = found.filter(o => o.section === s.section).length > 1;
+      this.line(content, repeated ? `${s.section} (${noteName(s.note)})` : s.section, [s.amount]);
     }
   }
 
@@ -243,7 +240,7 @@ class Renderer {
     this.line(wrap, g.name, [g.amount], { of: total, tone: kind, bold: true });
     this.bar(wrap, g.amount, total, kind);
     if (g.items.length > 1 || g.items[0].name !== "") {
-      for (const it of g.items) this.line(wrap, it.name || "—", [it.amount], { of: total, indent: true, dim: true });
+      for (const it of g.items) this.line(wrap, it.name || "(direct)", [it.amount], { of: total, indent: true, dim: true });
     }
   }
 }
@@ -256,13 +253,13 @@ function stamp(ts: number): string {
     : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-// Offers the categories already in use while the cursor is in the Category cell of a budget table: the dropdown a
-// spreadsheet would give, so a new row does not start a second spelling of an existing category.
+// In a budget table's Category cell, offers the categories its folder already uses, so a new row does not start a
+// second spelling of one.
 class CategorySuggest extends EditorSuggest<string> {
-  private names: string[] | null = null;
+  private names = new Map<string, string[]>();   // by folder
 
-  forget() {
-    this.names = null;
+  forget(folder: string) {
+    this.names.delete(folder);
   }
 
   onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
@@ -283,17 +280,19 @@ class CategorySuggest extends EditorSuggest<string> {
   }
 
   async getSuggestions(context: EditorSuggestContext): Promise<string[]> {
-    this.names ??= await this.load();
+    const folder = context.file.parent?.path ?? "";
+    const names = this.names.get(folder) ?? await this.load(folder);
+    this.names.set(folder, names);
     const query = fold(context.query);
-    const hits = this.names.filter(n => fold(n).includes(query));
+    const hits = names.filter(n => fold(n).includes(query));
     return hits.sort((a, b) => Number(!fold(a).startsWith(query)) - Number(!fold(b).startsWith(query))).slice(0, 20);
   }
 
-  private async load(): Promise<string[]> {
+  private async load(folder: string): Promise<string[]> {
     const { vault } = this.app;
-    const texts = await Promise.all(vault.getMarkdownFiles().map(async f => ({ f, text: await vault.cachedRead(f) })));
-    const entries = texts.filter(t => t.text.includes("fin:budget")).flatMap(t => parse(t.text, t.f.path).entries);
-    return [...new Set(entries.map(e => (e.sub ? `${e.category} > ${e.sub}` : e.category)))].sort((a, b) => a.localeCompare(b));
+    const files = vault.getMarkdownFiles().filter(f => (f.parent?.path ?? "") === folder);
+    const entries = (await Promise.all(files.map(async f => parse(await vault.cachedRead(f), f.path).entries))).flat();
+    return [...new Set(entries.map(fullCategory))].sort((a, b) => a.localeCompare(b));
   }
 
   renderSuggestion(name: string, el: HTMLElement) {

@@ -107,7 +107,7 @@ test("each table belongs to the section above it", () => {
   const md = `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| A | 1 |\n\n## Fixed\n<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| B | 2 |\n\n<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| C | 3 |\n`;
   const { entries } = parse(md, "notes/home.md");
   assert.deepEqual(entries.map(e => e.section), ["home", "Fixed", "Fixed (2)"]);
-  assert.deepEqual(bySection(entries).map(s => [s.name, s.amount, s.rows]), [["home", 1, 1], ["Fixed", 2, 1], ["Fixed (2)", 3, 1]]);
+  assert.deepEqual(bySection(entries).map(s => [s.section, s.amount, s.rows]), [["home", 1, 1], ["Fixed", 2, 1], ["Fixed (2)", 3, 1]]);
 });
 
 test("set aside is what non-monthly bills come to", () => {
@@ -118,4 +118,9 @@ test("set aside is what non-monthly bills come to", () => {
 test("variants finds category names that differ only by case or accents", () => {
   const md = `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| Saúde | 1 |\n| saude | 2 |\n| Casa | 3 |\n`;
   assert.deepEqual(variants(parse(md, "t.md").entries), [["Saúde", "saude"]]);
+});
+
+test("a marker inside a code block is an example, not a table", () => {
+  const md = "```markdown\n" + table(999) + "```\n" + table(1);
+  assert.deepEqual(parse(md, "t.md").entries.map(e => e.amount), [1]);
 });

@@ -10,15 +10,13 @@ export interface Entry {
   frequency: Frequency;
   split: number | null;
   monthly: number;
-  shared: boolean;
-  source: string;
+  note: string;
   line: number;
   section: string;
 }
 
 // Line numbers are 1-based; `end` is the table's last row.
 export interface Table {
-  line: number;
   headerLine: number;
   end: number;
   header: string[];
@@ -53,18 +51,17 @@ export interface Summary {
 }
 
 export interface SectionTotal {
-  name: string;
-  source: string;
+  section: string;
+  note: string;
   amount: number;
   rows: number;
 }
 
 const MONTHS: Record<Frequency, number> = { monthly: 1, quarterly: 3, yearly: 12 };
 const KINDS = new Set<string>(["income", "expense", "savings"]);
-const MARKER_KEYS = new Set(["type", "frequency", "split"]);
+const MARKER_KEYS = ["type", "frequency", "split"];
 const MARKER_RE = /^\s*<!--\s*fin:budget((?:\s+\S+=\S+)*)\s*-->\s*$/i;
 const DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const NEAR_MISS = ["type", "frequency", "split"];
 
 // Accepts 1234.5, 1234,5, 1.234,56, 1,234.56, 1 234 and currency symbols. A single separator followed by
 // exactly three digits (1.234, 1,234) is ambiguous between decimals and grouping, so it is rejected.
@@ -94,6 +91,8 @@ export function parseAmount(raw: string): number {
 // Names compared without case, accents or emoji variation selectors, and with " > " between parts.
 export const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
 export const tidy = (s: string) => s.split(">").map(p => p.trim()).filter(Boolean).join(" > ");
+export const fullCategory = (e: Entry) => (e.sub ? `${e.category} > ${e.sub}` : e.category);
+export const noteName = (path: string) => path.replace(/^.*\//, "").replace(/\.md$/, "");
 
 export function monthlyOf(amount: number, frequency: Frequency, split: number | null): number {
   return (amount / MONTHS[frequency]) * (split ?? 1);
@@ -124,18 +123,22 @@ export function cellSpans(line: string): Cell[] {
 
 const cells = (line: string) => cellSpans(line).map(c => c.text);
 
-export function parse(text: string, source: string): Budget {
+export function parse(text: string, note: string): Budget {
   const lines = text.split("\n");
   const entries: Entry[] = [];
   const errors: string[] = [];
   const tables: Table[] = [];
-  let heading = source.replace(/^.*\//, "").replace(/\.md$/, "");
+  let heading = noteName(note);
   const seen = new Map<string, number>();
+  let fenced = false;
 
   for (let i = 0; i < lines.length; i++) {
+    // A marker in a code block is an example, not a table.
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    if (fenced) continue;
     if (/^#{1,6}\s/.test(lines[i])) heading = lines[i].replace(/^#+\s*/, "").trim();
     const marker = MARKER_RE.exec(lines[i]);
-    const at = `${source}:${i + 1}`;
+    const at = `${note}:${i + 1}`;
     if (!marker) {
       // A typo in a marker would otherwise drop its whole table from the totals without a word.
       if (/^\s*<!--.*fin:budget/i.test(lines[i])) errors.push(`${at}: malformed marker, expected <!-- fin:budget key=value ... -->`);
@@ -145,7 +148,7 @@ export function parse(text: string, source: string): Budget {
     const defaults: Record<string, string> = {};
     for (const kv of marker[1].trim().split(/\s+/).filter(Boolean)) {
       const [key, value] = kv.split("=", 2);
-      if (MARKER_KEYS.has(key.toLowerCase())) defaults[key.toLowerCase()] = value;
+      if (MARKER_KEYS.includes(key.toLowerCase())) defaults[key.toLowerCase()] = value;
       else errors.push(`${at}: unknown marker key '${key}' (expected type, frequency or split)`);
     }
 
@@ -166,14 +169,13 @@ export function parse(text: string, source: string): Budget {
     const nth = (seen.get(heading) ?? 0) + 1;
     seen.set(heading, nth);
     const section = nth > 1 ? `${heading} (${nth})` : heading;
-    tables.push({ line: i + 1, headerLine: tableStart + 1, end: tableStart + table.length, header, defaults, section });
+    tables.push({ headerLine: tableStart + 1, end: tableStart + table.length, header, defaults, section });
     for (const col of ["category", "amount"]) {
       if (!header.includes(col)) errors.push(`${at}: missing column '${col}'`);
     }
-    // Other columns are free-form notes, but a near-miss of a known one would be silently ignored
-    // (a "Freq" column would count yearly amounts as monthly).
+    // A near-miss of a known column would be silently ignored: "Freq" would count yearly amounts as monthly.
     for (const col of header) {
-      const known = NEAR_MISS.find(k => col !== k && col.startsWith(k.slice(0, 4)));
+      const known = MARKER_KEYS.find(k => col !== k && col.startsWith(k.slice(0, 4)));
       if (known) errors.push(`${at}: unknown column '${col}', use '${known}'`);
     }
 
@@ -207,7 +209,7 @@ export function parse(text: string, source: string): Budget {
         return;
       }
 
-      const [top, ...rest] = category.split(">").map(s => s.trim());
+      const [top, ...rest] = tidy(category).split(" > ");
       entries.push({
         kind: kind as Kind,
         category: top,
@@ -217,8 +219,7 @@ export function parse(text: string, source: string): Budget {
         frequency,
         split,
         monthly: monthlyOf(amount, frequency, split),
-        shared: split != null,
-        source,
+        note,
         line: tableStart + 3 + r,
         section,
       });
@@ -238,6 +239,7 @@ function groupBy<T>(xs: T[], key: (x: T) => string): Map<string, T[]> {
   return out;
 }
 
+const sum = (es: Entry[], months: number) => es.reduce((s, e) => s + e.monthly, 0) * months;
 const byAmount = (a: { amount: number }, b: { amount: number }) => b.amount - a.amount;
 
 function groups(entries: Entry[], total: (es: Entry[]) => number): Group[] {
@@ -249,41 +251,39 @@ function groups(entries: Entry[], total: (es: Entry[]) => number): Group[] {
   })).sort(byAmount);
 }
 
-// Each kind's categories, largest first, with their sub-categories and row counts.
 export function byCategory(entries: Entry[], months = 1): Record<Kind, Group[]> {
-  const total = (es: Entry[]) => es.reduce((s, e) => s + e.monthly, 0) * months;
+  const total = (es: Entry[]) => sum(es, months);
   const of = (kind: Kind) => groups(entries.filter(e => e.kind === kind), total);
   return { income: of("income"), expense: of("expense"), savings: of("savings") };
 }
 
-// Each section's total, in the order the notes list them.
 export function bySection(entries: Entry[], months = 1): SectionTotal[] {
-  return [...groupBy(entries, e => `${e.source}\n${e.section}`).values()].map(es => ({
-    name: es[0].section, source: es[0].source, amount: es.reduce((s, e) => s + e.monthly, 0) * months, rows: es.length,
+  return [...groupBy(entries, e => `${e.note}\n${e.section}`).values()].map(es => ({
+    section: es[0].section, note: es[0].note, amount: sum(es, months), rows: es.length,
   }));
 }
 
 // Category names that differ only by case or accents, which would otherwise split one category in two.
 export function variants(entries: Entry[]): string[][] {
-  const names = [...new Set(entries.map(e => (e.sub ? `${e.category} > ${e.sub}` : e.category)))];
+  const names = [...new Set(entries.map(fullCategory))];
   return [...groupBy(names, fold).values()].filter(g => g.length > 1);
 }
 
 // `months` scales the monthly view: 1 for a month, 12 for a year.
 export function summarize(entries: Entry[], months = 1): Summary {
-  const total = (es: Entry[]) => es.reduce((s, e) => s + e.monthly, 0) * months;
+  const total = (es: Entry[]) => sum(es, months);
   const of = (kind: Kind) => entries.filter(e => e.kind === kind);
   const expense = of("expense");
   const savings = of("savings");
   const [income, expenseTotal, savingsTotal] = [total(of("income")), total(expense), total(savings)];
-  const shared = total(expense.filter(e => e.shared));
+  const shared = total(expense.filter(e => e.split != null));
   return {
     income,
     expense: expenseTotal,
     savings: savingsTotal,
     personal: expenseTotal - shared,
     shared,
-    sharedTransfer: total([...expense, ...savings].filter(e => e.shared)),
+    sharedTransfer: total([...expense, ...savings].filter(e => e.split != null)),
     unallocated: income - expenseTotal - savingsTotal,
     setAside: total(expense.filter(e => e.frequency !== "monthly")),
   };

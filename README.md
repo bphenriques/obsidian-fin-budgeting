@@ -64,10 +64,7 @@ Not in the community store. Install with [BRAT](https://github.com/TfTHacker/obs
 
 `fin` reads the same notes from a terminal or an agent's tools: `nix run github:bphenriques/obsidian-fin-budgeting -- summary --dir finance`.
 
-Run `fin` for its commands. `entries` prints each row's `path:line` id, and the write commands (`set`, `add`,
-`remove`, `rename-category`) take that id and the row's category as a guard, keep tables aligned, refuse a change
-that would add a problem, and print totals before and after. `--dry-run` checks a change without saving it, and
-`--json` prints results as JSON for programs.
+Run `fin` for its commands.
 
 ## Development
 

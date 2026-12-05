@@ -1,30 +1,28 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { type Entry, type Summary, type Table, byCategory, bySection, cellSpans, fold, parse, parseAmount, summarize, tidy, variants } from "./core.ts";
+import { type Entry, type Summary, type Table, byCategory, bySection, cellSpans, fold, fullCategory, parse, parseAmount, summarize, tidy, variants } from "./core.ts";
 
 const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>] [--json]
-  summary [--period month|year|both]
+  summary
   entries [query]
-  categories [--period month|year]
+  categories
   sections
   set <entry> --category <category> [--amount <amount> | --by <difference>] [--to-category <category>]
-      [--to-description <text>] [--was <amount>] [--dry-run]
-  add [<note>] --under <section> --category <category> --amount <amount>
+      [--to-description <text>] [--dry-run]
+  add [<note>] --section <section> --category <category> --amount <amount>
       [--description <text>] [--type <type>] [--frequency <frequency>] [--split <share>] [--dry-run]
-  remove <entry> --category <category> [--was <amount>] [--dry-run]
-  rename-category --from <category> --to <name> [--count <rows>] [--dry-run]
+  remove <entry> --category <category> [--dry-run]
+  rename-category --from <category> --to <name> [--dry-run]
 
-<entry> is the path:line id that \`entries\` prints; a section is the heading above a table. Amounts are absolute,
-so --amount=-20 sets a refund; --by changes a row by a difference; --to-category and --to-description rename it in
-place. rename-category renames a category and everything under it, in every note, merging into an existing name.
---was and --count refuse a change when the row or category changed since it was read. --dry-run checks and
-reports a change without saving it. --dir defaults to $FIN_DIR, then the current folder. --json prints results as
-JSON for programs, with amounts as plain numbers.
+<entry> is the path:line id that \`entries\` prints, and --category the row's category, which refuses the change if
+the row moved. A section is the heading above a table. Amounts are absolute, so --amount=-20 sets a refund; --by
+changes a row by a difference; --to-category and --to-description rename it in place. rename-category renames a
+category and everything under it, in every note, merging into an existing name. --dry-run checks and reports a
+change without saving it. --dir defaults to $FIN_DIR, then the current folder, and --currency to $FIN_CURRENCY.
+--json prints results as JSON for programs, with amounts as plain numbers.
 
-Exit codes: 2 for a usage error, 3 when a change would add problems, 4 when --was or --count no longer hold.`;
-
-const COMMANDS = ["summary", "entries", "categories", "sections", "set", "add", "remove", "rename-category"];
+Exit codes: 2 for a usage error, 3 when a change would add problems.`;
 
 // The exit code tells programs why a change was refused, without reading the message.
 class Refusal extends Error {
@@ -35,7 +33,6 @@ class Refusal extends Error {
   }
 }
 const PROBLEMS = 3;
-const CHANGED = 4;
 
 interface Note { path: string; text: string; tables: Table[]; entries: Entry[]; errors: string[] }
 
@@ -51,14 +48,13 @@ function load(dir: string, path: string, text = readFileSync(join(dir, path), "u
   return { path, text, ...parse(text, path) };
 }
 
-const fullCategory = (e: Entry) => (e.sub ? `${e.category} > ${e.sub}` : e.category);
 const same = (a: number, b: number) => Math.abs(a - b) < 0.005;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const tableOf = (note: Note, line: number) => note.tables.find(t => t.headerLine < line && line <= t.end)!;
 
 // The JSON contract for a row: plain numbers and its path:line id, for programs that compose their own text.
 const rowOf = (e: Entry) => ({
-  id: `${e.source}:${e.line}`, category: fullCategory(e), description: e.description, amount: e.amount,
+  id: `${e.note}:${e.line}`, category: fullCategory(e), description: e.description, amount: e.amount,
   frequency: e.frequency, kind: e.kind, split: e.split, monthly: e.monthly, section: e.section,
 });
 
@@ -100,7 +96,7 @@ function warnings(errors: string[], spellings: string[][]): string {
   return out.length ? `\n\n${out.join("\n\n")}` : "";
 }
 
-function findEntry(notes: Note[], id: string, category: string | undefined, was: string | undefined) {
+function findEntry(notes: Note[], id: string, category: string | undefined) {
   const m = /^(.+):(\d+)$/.exec(id);
   if (!m) throw new Refusal(`entry must be path:line, got '${id}'`);
   const note = notes.find(n => n.path === m[1]);
@@ -108,9 +104,6 @@ function findEntry(notes: Note[], id: string, category: string | undefined, was:
   if (!note || !entry) throw new Refusal(`no budget row at ${id}; list them again with \`fin entries\``);
   if (!category || fold(tidy(category)) !== fold(fullCategory(entry))) {
     throw new Refusal(`${id} is '${fullCategory(entry)}'; pass it as --category to confirm`);
-  }
-  if (was != null && !same(amountOf(was, "--was"), entry.amount)) {
-    throw new Refusal(`${id} changed since it was read: it now holds ${entry.amount}`, CHANGED);
   }
   return { note, entry, table: tableOf(note, entry.line) };
 }
@@ -121,7 +114,7 @@ function fit(value: string, width: number, right: boolean): string {
   return right ? `${" ".repeat(width - value.length - 1)}${value} ` : ` ${value}${" ".repeat(width - value.length - 1)}`;
 }
 
-// Rewrites one cell of a row in place, aligned the way its column's delimiter says.
+// Aligned the way its column's delimiter says.
 function setCell(lines: string[], table: Table, line: number, column: string, text: string) {
   const k = table.header.indexOf(column);
   const row = lines[line - 1];
@@ -164,39 +157,43 @@ function write(dir: string, notes: Note[], note: Note, lines: string[], dryRun: 
 
 function report(json: boolean, dryRun: boolean, done: string, data: object, change: { before: Entry[]; after: Entry[] }, fmt: (n: number) => string): string {
   const [before, after] = [summarize(change.before), summarize(change.after)];
-  if (json) return JSON.stringify({ ...data, dryRun, before, after });
-  const shared = [...change.before, ...change.after].some(e => e.shared);
+  if (json) return JSON.stringify({ ...data, before, after });
+  const shared = [...change.before, ...change.after].some(e => e.split != null);
   return `${dryRun ? "Not saved (dry run): " : ""}${done}\n\n${totals([before, after], ["Before /mo", "After /mo"], shared, fmt)}`;
 }
 
-export function main(argv: string[]): string {
-  const { values, positionals } = parseArgs({
+function args(argv: string[]) {
+  try {
+    return parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
       dir: { type: "string", default: process.env.FIN_DIR ?? "." },
       currency: { type: "string", default: process.env.FIN_CURRENCY },
       json: { type: "boolean", default: false },
-      period: { type: "string" },
       category: { type: "string" },
       amount: { type: "string" },
       by: { type: "string" },
-      was: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       "to-category": { type: "string" },
       "to-description": { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
-      count: { type: "string" },
-      under: { type: "string" },
+      section: { type: "string" },
       description: { type: "string" },
       type: { type: "string" },
       frequency: { type: "string" },
       split: { type: "string" },
     },
-  });
-  const [command, ...args] = positionals;
-  if (!COMMANDS.includes(command)) throw new Refusal(USAGE);   // before reading the folder
+    });
+  } catch (e) {
+    throw new Refusal(`${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`);
+  }
+}
+
+export function main(argv: string[]): string {
+  const { values, positionals } = args(argv);
+  const [command, ...rest] = positionals;
   const { dir, json } = values;
   const dryRun = values["dry-run"];
   const fmt = money(values.currency);
@@ -206,28 +203,22 @@ export function main(argv: string[]): string {
 
   switch (command) {
     case "summary": {
-      const period = values.period ?? "both";
-      const months = { month: [1], year: [12], both: [1, 12] }[period];
-      if (!months) throw new Refusal("--period must be month, year or both");
-      const spellings = variants(entries);
-      if (json) return JSON.stringify({ month: summarize(entries), year: summarize(entries, 12), problems: errors, variants: spellings });
-      const labels = { month: ["Monthly"], year: ["Yearly"], both: ["Monthly", "Yearly"] }[period]!;
-      return totals(months.map(m => summarize(entries, m)), labels, entries.some(e => e.shared), fmt) + warnings(errors, spellings);
+      const [month, year, spellings] = [summarize(entries), summarize(entries, 12), variants(entries)];
+      if (json) return JSON.stringify({ month, year, problems: errors, variants: spellings });
+      return totals([month, year], ["Monthly", "Yearly"], entries.some(e => e.split != null), fmt) + warnings(errors, spellings);
     }
     case "entries": {
-      const query = fold(args.join(" "));
-      const hits = entries.filter(e => fold(`${fullCategory(e)} ${e.description} ${e.source}`).includes(query));
+      const query = fold(rest.join(" "));
+      const hits = entries.filter(e => fold(`${fullCategory(e)} ${e.description} ${e.note}`).includes(query));
       if (json) return JSON.stringify(hits.map(rowOf));
-      if (!hits.length) return `No budget rows match '${args.join(" ")}'.`;
+      if (!hits.length) return `No budget rows match '${rest.join(" ")}'.`;
       return hits.map(e => {
         const extra = [e.split != null && `split ${e.split}`, (e.frequency !== "monthly" || e.split != null) && `${fmt(e.monthly)}/mo`].filter(Boolean);
-        return `${e.source}:${e.line}  ${fullCategory(e)}${e.description ? ` (${e.description})` : ""}  ${fmt(e.amount)} ${e.frequency} ${e.kind}${extra.length ? `, ${extra.join(", ")}` : ""}`;
+        return `${e.note}:${e.line}  ${fullCategory(e)}${e.description ? ` (${e.description})` : ""}  ${fmt(e.amount)} ${e.frequency} ${e.kind}${extra.length ? `, ${extra.join(", ")}` : ""}`;
       }).join("\n");
     }
     case "categories": {
-      const months = { month: 1, year: 12 }[values.period ?? "month"];
-      if (!months) throw new Refusal("--period must be month or year");
-      const kinds = byCategory(entries, months);
+      const kinds = byCategory(entries);
       if (json) return JSON.stringify(kinds);
       return Object.entries(kinds).filter(([, gs]) => gs.length).map(([kind, gs]) => [
         `${kind[0].toUpperCase()}${kind.slice(1)}`,
@@ -237,18 +228,16 @@ export function main(argv: string[]): string {
     }
     case "sections": {
       const totalsOf = bySection(entries);
-      const found = notes.flatMap(n => n.tables.map(t => {
-        const total = totalsOf.find(s => s.source === n.path && s.name === t.section);
-        return { note: n.path, heading: t.section, amount: total?.amount ?? 0, rows: total?.rows ?? 0 };
-      }));
-      return json ? JSON.stringify(found) : found.map(s => `${s.note} > ${s.heading}  ${fmt(s.amount)}/mo (${plural(s.rows, "row")})`).join("\n");
+      const found = notes.flatMap(n => n.tables.map(t => totalsOf.find(s => s.note === n.path && s.section === t.section)
+        ?? { note: n.path, section: t.section, amount: 0, rows: 0 }));
+      return json ? JSON.stringify(found) : found.map(s => `${s.note} > ${s.section}  ${fmt(s.amount)}/mo (${plural(s.rows, "row")})`).join("\n");
     }
     case "set": {
-      const [id] = args;
+      const [id] = rest;
       const renames = { category: values["to-category"], description: values["to-description"] };
       const amounts = [values.amount, values.by].filter(v => v != null).length;
       if (!id || amounts > 1 || (!amounts && renames.category == null && renames.description == null)) throw new Refusal(USAGE);
-      const { note, entry, table } = findEntry(notes, id, values.category, values.was);
+      const { note, entry, table } = findEntry(notes, id, values.category);
       const value = values.amount != null ? amountOf(values.amount, "--amount")
         : values.by != null ? entry.amount + amountOf(values.by.replace(/^\+/, ""), "--by") : entry.amount;
       const lines = note.text.split("\n");
@@ -264,21 +253,21 @@ export function main(argv: string[]): string {
       const what = [
         renames.category != null && `category -> '${fullCategory(updated)}'`,
         renames.description != null && `description -> '${updated.description}'`,
-        amounts && `${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}`,
+        amounts && `${fmt(entry.amount)} -> ${fmt(updated.amount)} ${entry.frequency}`,
       ].filter(Boolean).join(", ");
-      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${what}.`, { set: rowOf(updated), previous: rowOf(entry) }, change, fmt);
+      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${what}.`, { set: rowOf(updated) }, change, fmt);
     }
     case "add": {
-      const [path] = args;
-      if (!values.under || !values.category || !values.amount) throw new Refusal(USAGE);
+      const [path] = rest;
+      if (!values.section || !values.category || !values.amount) throw new Refusal(USAGE);
       if (path && !notes.some(n => n.path === path)) throw new Refusal(`no budget note '${path}'`);
       const scope = notes.filter(n => !path || n.path === path).flatMap(note => note.tables.map(table => ({ note, table })));
-      const under = fold(values.under);
-      const exact = scope.filter(s => fold(s.table.section) === under);
-      const matches = exact.length ? exact : scope.filter(s => fold(s.table.section).includes(under));
+      const wanted = fold(values.section);
+      const exact = scope.filter(s => fold(s.table.section) === wanted);
+      const matches = exact.length ? exact : scope.filter(s => fold(s.table.section).includes(wanted));
       if (matches.length !== 1) {
         const listed = (matches.length ? matches : scope).map(s => `${s.note.path} > ${s.table.section}`);
-        throw new Refusal(`--under '${values.under}' matches ${plural(matches.length, "section")}: ${listed.join(", ")}`);
+        throw new Refusal(`--section '${values.section}' matches ${plural(matches.length, "section")}: ${listed.join(", ")}`);
       }
       const [{ note, table }] = matches;
       const lines = note.text.split("\n");
@@ -305,9 +294,9 @@ export function main(argv: string[]): string {
         { added: rowOf(change.saved.entries.find(e => e.line === table.end + 1)!) }, change, fmt);
     }
     case "remove": {
-      const [id] = args;
+      const [id] = rest;
       if (!id) throw new Refusal(USAGE);
-      const { note, entry } = findEntry(notes, id, values.category, values.was);
+      const { note, entry } = findEntry(notes, id, values.category);
       const lines = note.text.split("\n");
       lines.splice(entry.line - 1, 1);
       const change = write(dir, notes, note, lines, dryRun);
@@ -315,35 +304,32 @@ export function main(argv: string[]): string {
     }
     case "rename-category": {
       if (!values.from || values.to == null) throw new Refusal(USAGE);
-      if (values.count != null && !/^\d+$/.test(values.count)) throw new Refusal(`--count must be a number of rows, got '${values.count}'`);
       const from = fold(tidy(values.from));
       const to = tidy(values.to);
       if (!to) throw new Refusal("--to cannot be empty");
       const under = (e: Entry, name: string) => fold(fullCategory(e)) === name || fold(fullCategory(e)).startsWith(`${name} > `);
       const matched = entries.filter(e => under(e, from));
       if (!matched.length) throw new Refusal(`no category '${values.from}'; list them with \`fin categories\``);
-      if (values.count != null && Number(values.count) !== matched.length) {
-        throw new Refusal(`'${values.from}' changed since it was read: it now has ${plural(matched.length, "row")}`, CHANGED);
-      }
       // By parts, not characters: folding drops marks, so a folded name can be shorter than the one written.
       const depth = from.split(" > ").length;
       const renamed = (e: Entry) => [to, ...fullCategory(e).split(" > ").slice(depth)].join(" > ");
       // Every note is rewritten and checked before any is saved, so a refusal leaves them all untouched.
-      const changed = notes.filter(n => matched.some(e => e.source === n.path)).map(note => {
+      const changed = notes.filter(n => matched.some(e => e.note === n.path)).map(note => {
         const lines = note.text.split("\n");
-        for (const e of matched.filter(m => m.source === note.path)) setCell(lines, tableOf(note, e.line), e.line, "category", cellValue(renamed(e), "--to"));
+        for (const e of matched.filter(m => m.note === note.path)) setCell(lines, tableOf(note, e.line), e.line, "category", cellValue(renamed(e), "--to"));
         return { note, after: check(dir, note, lines) };
       });
       if (!dryRun) for (const { note, after } of changed) writeFileSync(join(dir, note.path), after.text);
       const merged = entries.some(e => !matched.includes(e) && under(e, fold(to)));
+      const rows = matched.map(e => ({ id: `${e.note}:${e.line}`, from: fullCategory(e) }));
       const kinds = [...new Set(matched.map(e => e.kind))];
-      const rows = matched.map(e => ({ id: `${e.source}:${e.line}`, from: fullCategory(e), to: renamed(e) }));
-      if (json) return JSON.stringify({ renamed: rows, notes: changed.map(c => c.note.path), kinds, merged, dryRun });
+      if (json) return JSON.stringify({ renamed: rows, notes: changed.map(c => c.note.path), kinds, merged });
       return `${dryRun ? "Not saved (dry run): " : ""}Renamed ${plural(rows.length, "row")} in ${plural(changed.length, "note")}`
-        + `${merged ? `, merging into the existing '${to}'` : ""}:\n${rows.map(r => `  ${r.id}  ${r.from} -> ${r.to}`).join("\n")}`;
+        + `${merged ? `, merging into the existing '${to}'` : ""}:\n${matched.map(e => `  ${e.note}:${e.line}  ${fullCategory(e)} -> ${renamed(e)}`).join("\n")}`;
     }
+    default:
+      throw new Refusal(USAGE);
   }
-  throw new Refusal(USAGE);
 }
 
 if (import.meta.main) {
