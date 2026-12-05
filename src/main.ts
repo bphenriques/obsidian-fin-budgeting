@@ -1,5 +1,8 @@
-import { App, MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml } from "obsidian";
-import { type Entry, type Group, type Summary, parse, summarize } from "./core.ts";
+import {
+  App, Editor, type EditorPosition, EditorSuggest, type EditorSuggestContext, type EditorSuggestTriggerInfo,
+  MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml,
+} from "obsidian";
+import { type Entry, type Group, type Summary, byCategory, bySection, cellSpans, fold, parse, summarize, variants } from "./core.ts";
 
 interface Settings {
   currency: string;
@@ -7,7 +10,7 @@ interface Settings {
 
 const DEFAULT_SETTINGS: Settings = { currency: "" };
 
-const VIEWS = ["overview", "expenses", "savings"] as const;
+const VIEWS = ["overview", "expenses", "savings", "sections"] as const;
 const PERIODS = ["month", "year", "both"] as const;
 type View = (typeof VIEWS)[number];
 type Period = (typeof PERIODS)[number];
@@ -27,6 +30,9 @@ export default class FinBudgeting extends Plugin {
     this.registerMarkdownCodeBlockProcessor("fin", (source, el, ctx) => {
       ctx.addChild(new FinBlock(el, this, source, ctx.sourcePath));
     });
+    const suggest = new CategorySuggest(this.app);
+    this.registerEditorSuggest(suggest);
+    this.registerEvent(this.app.vault.on("modify", () => suggest.forget()));
   }
 
   async saveSettings() {
@@ -53,8 +59,8 @@ function parseOptions(source: string, notePath: string): Options {
 
 class FinBlock extends MarkdownRenderChild {
   private generation = 0;
-  // Which details sections the user expanded, so a refresh does not collapse them.
-  private open = new Set<string>();
+  // Which details sections are expanded, so a refresh keeps them; expenses start open.
+  private open = new Set<string>(["expense"]);
   private plugin: FinBudgeting;
   private source: string;
   private notePath: string;
@@ -93,11 +99,13 @@ class FinBlock extends MarkdownRenderChild {
       const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables.length > 0 || p.budget.errors.length > 0);
       const errors = parsed.flatMap(p => p.budget.errors);
       if (parsed.length === 0) {
-        error(root, [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
+        notice(root, "1 problem", [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
       } else {
         // Problems are listed above the totals rather than hiding them: rows with errors are left out.
-        if (errors.length) error(root, errors, "totals leave these rows out");
+        if (errors.length) notice(root, `${errors.length} problem${errors.length === 1 ? "" : "s"}, totals leave these rows out`, errors);
         const entries = parsed.flatMap(p => p.budget.entries);
+        const spellings = variants(entries);
+        if (spellings.length) notice(root, "categories spelled more than one way", spellings.map(g => g.join(" / ")), "fin-warnings");
         const updated = Math.max(...parsed.map(p => p.file.stat.mtime));
         const r = new Renderer(root, this.plugin.settings.currency, this.open);
         const views: View[] = options.view ? [options.view] : [...VIEWS];
@@ -105,19 +113,19 @@ class FinBlock extends MarkdownRenderChild {
           if (view === "overview") r.overview(entries, options.period, updated);
           if (view === "expenses") r.groups(entries, options.period, "expense");
           if (view === "savings") r.groups(entries, options.period, "savings");
+          if (view === "sections") r.sections(entries, options.period);
         }
       }
     } catch (e) {
-      error(root, [e instanceof Error ? e.message : String(e)]);
+      notice(root, "1 problem", [e instanceof Error ? e.message : String(e)]);
     }
     if (generation === this.generation) this.containerEl.replaceChildren(root);
   }
 }
 
-function error(root: HTMLElement, messages: string[], note?: string) {
-  const box = root.createDiv({ cls: "fin-errors" });
-  const count = `${messages.length} problem${messages.length === 1 ? "" : "s"}`;
-  box.createEl("strong", { text: note ? `fin: ${count}, ${note}` : `fin: ${count}` });
+function notice(root: HTMLElement, title: string, messages: string[], cls = "fin-errors") {
+  const box = root.createDiv({ cls });
+  box.createEl("strong", { text: `fin: ${title}` });
   const ul = box.createEl("ul");
   for (const m of messages) ul.createEl("li", { text: m });
 }
@@ -131,6 +139,7 @@ interface LineOptions {
   bold?: boolean;
   dim?: boolean;
   indent?: boolean;
+  lead?: boolean;
 }
 
 class Renderer {
@@ -142,9 +151,9 @@ class Renderer {
   constructor(root: HTMLElement, currency: string, open: Set<string>) {
     this.root = root;
     this.open = open;
-    this.money = new Intl.NumberFormat(undefined, currency
-      ? { style: "currency", currency }
-      : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    // Whole units: these are estimates, and cents only cost width on a phone.
+    const whole = { minimumFractionDigits: 0, maximumFractionDigits: 0 };
+    this.money = new Intl.NumberFormat(undefined, currency ? { style: "currency", currency, ...whole } : whole);
   }
 
   // Drops the space between amount and symbol (12,34 € -> 12,34€) to save width on phones.
@@ -155,7 +164,7 @@ class Renderer {
   }
 
   private line(parent: HTMLElement, label: string, values: number[], o: LineOptions = {}) {
-    const row = parent.createDiv({ cls: classes("fin-line", o.bold && "is-bold", o.dim && "is-dim", o.indent && "is-indent") });
+    const row = parent.createDiv({ cls: classes("fin-line", o.bold && "is-bold", o.dim && "is-dim", o.indent && "is-indent", o.lead && "is-lead") });
     row.createDiv({ cls: "fin-label", text: label });
     for (const v of values) row.createDiv({ cls: classes("fin-value", o.tone && `fin-${o.tone}`), text: this.fmt(v) });
     row.createDiv({ cls: "fin-pct", text: o.of ? this.percent.format(values[0] / o.of) : "" });
@@ -185,30 +194,48 @@ class Renderer {
       head.createDiv({ cls: "fin-pct" });
     }
 
+    // The answer first: what is left once expenses and savings are covered.
+    this.line(section, "Unallocated", v("unallocated"), { tone: unallocated >= 0 ? "positive" : "negative", bold: true, lead: true });
+    section.createEl("hr", { cls: "fin-separator" });
     this.line(section, "Income", v("income"), { tone: "income", bold: true });
     this.line(section, "Expenses", v("expense"), { of: income, tone: "expense", bold: true });
     if (hasShared) {
-      this.line(section, "Personal", v("personal"), { of: income, indent: true, dim: true });
-      this.line(section, "Shared", v("shared"), { of: income, indent: true, tone: "shared" });
+      this.line(section, "Personal expenses", v("personal"), { of: income, indent: true, dim: true });
+      this.line(section, "Shared expenses", v("shared"), { of: income, indent: true, tone: "shared" });
     }
     this.line(section, "Savings", v("savings"), { of: income, tone: "savings", bold: true });
     section.createEl("hr", { cls: "fin-separator" });
-    this.line(section, "Unallocated", v("unallocated"), { tone: unallocated >= 0 ? "positive" : "negative", bold: true });
-    if (hasShared) this.line(section, "Shared transfer", v("sharedTransfer"), { tone: "shared", dim: true });
+    // Shared expenses plus shared savings: what goes to the joint account.
+    if (hasShared) this.line(section, "To the joint account", v("sharedTransfer"), { tone: "shared" });
+    if (cols[0].setAside) this.line(section, "Set aside for non-monthly bills", v("setAside"), { dim: true });
+  }
+
+  private details(kind: string, title: string): HTMLElement {
+    const details = this.root.createEl("details", { cls: "fin-details" });
+    details.open = this.open.has(kind);
+    details.addEventListener("toggle", () => { if (details.open) this.open.add(kind); else this.open.delete(kind); });
+    details.createEl("summary", { cls: `fin-${kind}`, text: title });
+    return details.createDiv({ cls: "fin-details-content" });
   }
 
   groups(entries: Entry[], period: Period, kind: "expense" | "savings") {
     const months = period === "year" ? 12 : 1;
     const s = summarize(entries, months);
-    const [list, total, title] = kind === "expense"
-      ? [s.expenses, s.income, "expenses by category"]
-      : [s.savingsGroups, s.savings, "savings by category"];
-    const details = this.root.createEl("details", { cls: "fin-details" });
-    details.open = this.open.has(kind);
-    details.addEventListener("toggle", () => { if (details.open) this.open.add(kind); else this.open.delete(kind); });
-    details.createEl("summary", { cls: `fin-${kind}`, text: `${months === 12 ? "Yearly" : "Monthly"} ${title}` });
-    const content = details.createDiv({ cls: "fin-details-content" });
-    for (const g of list) this.group(content, g, total, kind);
+    const [total, share] = kind === "expense" ? [s.income, "income"] : [s.savings, "savings"];
+    const per = months === 12 ? "Yearly" : "Monthly";
+    const content = this.details(kind, `${per} ${kind === "expense" ? "expenses" : "savings"} by category (% of ${share})`);
+    for (const g of byCategory(entries, months)[kind]) this.group(content, g, total, kind);
+  }
+
+  sections(entries: Entry[], period: Period) {
+    const months = period === "year" ? 12 : 1;
+    const found = bySection(entries, months);
+    const content = this.details("sections", `${months === 12 ? "Yearly" : "Monthly"} by section`);
+    for (const s of found) {
+      const repeated = found.filter(o => o.name === s.name).length > 1;
+      const note = s.source.replace(/^.*\//, "").replace(/\.md$/, "");
+      this.line(content, repeated ? `${s.name} (${note})` : s.name, [s.amount]);
+    }
   }
 
   private group(parent: HTMLElement, g: Group, total: number, kind: "expense" | "savings") {
@@ -227,6 +254,55 @@ function stamp(ts: number): string {
   return d.toDateString() === new Date().toDateString()
     ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+// Offers the categories already in use while the cursor is in the Category cell of a budget table: the dropdown a
+// spreadsheet would give, so a new row does not start a second spelling of an existing category.
+class CategorySuggest extends EditorSuggest<string> {
+  private names: string[] | null = null;
+
+  forget() {
+    this.names = null;
+  }
+
+  onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
+    const line = editor.getLine(cursor.line);
+    if (!line.trimStart().startsWith("|")) return null;
+    let top = cursor.line;
+    while (top > 0 && editor.getLine(top - 1).trimStart().startsWith("|")) top--;
+    if (cursor.line < top + 2) return null;   // the header and delimiter rows
+    let above = top - 1;
+    while (above >= 0 && editor.getLine(above).trim() === "") above--;
+    if (above < 0 || !/^\s*<!--\s*fin:budget/i.test(editor.getLine(above))) return null;
+    const column = cellSpans(editor.getLine(top)).findIndex(c => c.text.toLowerCase() === "category");
+    const cell = cellSpans(line)[column];
+    if (column < 0 || !cell || cursor.ch < cell.start || cursor.ch > cell.end) return null;
+    const typed = line.slice(cell.start, cursor.ch).trimStart();
+    const end = Math.max(cursor.ch, cell.start + line.slice(cell.start, cell.end).trimEnd().length);
+    return { start: { line: cursor.line, ch: cursor.ch - typed.length }, end: { line: cursor.line, ch: end }, query: typed };
+  }
+
+  async getSuggestions(context: EditorSuggestContext): Promise<string[]> {
+    this.names ??= await this.load();
+    const query = fold(context.query);
+    const hits = this.names.filter(n => fold(n).includes(query));
+    return hits.sort((a, b) => Number(!fold(a).startsWith(query)) - Number(!fold(b).startsWith(query))).slice(0, 20);
+  }
+
+  private async load(): Promise<string[]> {
+    const { vault } = this.app;
+    const texts = await Promise.all(vault.getMarkdownFiles().map(async f => ({ f, text: await vault.cachedRead(f) })));
+    const entries = texts.filter(t => t.text.includes("fin:budget")).flatMap(t => parse(t.text, t.f.path).entries);
+    return [...new Set(entries.map(e => (e.sub ? `${e.category} > ${e.sub}` : e.category)))].sort((a, b) => a.localeCompare(b));
+  }
+
+  renderSuggestion(name: string, el: HTMLElement) {
+    el.setText(name);
+  }
+
+  selectSuggestion(name: string) {
+    if (this.context) this.context.editor.replaceRange(name, this.context.start, this.context.end);
+  }
 }
 
 class FinSettingTab extends PluginSettingTab {

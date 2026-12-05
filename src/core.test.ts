@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parse, parseAmount, summarize } from "./core.ts";
+import { byCategory, bySection, parse, parseAmount, summarize, variants } from "./core.ts";
 
 const close = (actual: number, expected: number, label: string) =>
   assert.ok(Math.abs(actual - expected) < 0.005, `${label}: expected ${expected}, got ${actual}`);
@@ -37,12 +37,12 @@ test("yearly totals are twelve months", () => {
 });
 
 test("groups by parent category, children as items", () => {
-  const s = summarize(fixture.entries);
-  const home = s.expenses.find(g => g.name === "Home");
+  const s = byCategory(fixture.entries);
+  const home = s.expense.find(g => g.name === "Home");
   assert.ok(home);
   close(home.amount, 257.5, "Home");
   assert.deepEqual(home.items.map(i => i.name), ["Rent", "Utility"]);
-  const emergency = s.savingsGroups.find(g => g.name === "Emergency");
+  const emergency = s.savings.find(g => g.name === "Emergency");
   assert.ok(emergency);
   assert.deepEqual(emergency.items.map(i => i.name), ["", "Joint"]); // 600/12 direct, then 40*0.5
 });
@@ -51,7 +51,7 @@ test("a parent may have direct entries and children", () => {
   const md = `<!-- fin:budget type=expense frequency=monthly -->\n\n| Category | Amount |\n| --- | --- |\n| Health | 10 |\n| Health > Dentist | 5 |\n`;
   const { entries, errors } = parse(md, "t.md");
   assert.deepEqual(errors, []);
-  close(summarize(entries).expenses[0].amount, 15, "Health");
+  close(byCategory(entries).expense[0].amount, 15, "Health");
 });
 
 test("amount formats", () => {
@@ -101,3 +101,21 @@ for (const [name, md, expected] of invalid) {
     assert.ok(errors.some(e => e.includes(expected)), `expected '${expected}' in ${JSON.stringify(errors)}`);
   });
 }
+
+test("each table belongs to the section above it", () => {
+  assert.deepEqual(fixture.tables.map(t => t.section), ["Income", "Shared expenses", "Personal expenses", "Yearly", "Savings, with a per-row Type column"]);
+  const md = `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| A | 1 |\n\n## Fixed\n<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| B | 2 |\n\n<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| C | 3 |\n`;
+  const { entries } = parse(md, "notes/home.md");
+  assert.deepEqual(entries.map(e => e.section), ["home", "Fixed", "Fixed (2)"]);
+  assert.deepEqual(bySection(entries).map(s => [s.name, s.amount, s.rows]), [["home", 1, 1], ["Fixed", 2, 1], ["Fixed (2)", 3, 1]]);
+});
+
+test("set aside is what non-monthly bills come to", () => {
+  close(summarize(fixture.entries).setAside, 15, "setAside");   // Utility 45/3*0.5 + Insurance 90/12
+  close(summarize(fixture.entries, 12).setAside, 180, "setAside per year");
+});
+
+test("variants finds category names that differ only by case or accents", () => {
+  const md = `<!-- fin:budget type=expense frequency=monthly -->\n| Category | Amount |\n| - | - |\n| Saúde | 1 |\n| saude | 2 |\n| Casa | 3 |\n`;
+  assert.deepEqual(variants(parse(md, "t.md").entries), [["Saúde", "saude"]]);
+});

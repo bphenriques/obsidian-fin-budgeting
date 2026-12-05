@@ -20,6 +20,7 @@
 }
 
 .fin-line.is-bold { font-weight: 600; }
+.fin-line.is-lead { font-size: 1.25em; }
 .fin-line.is-dim .fin-label { color: var(--text-muted); }
 .fin-line.is-indent { padding-left: var(--fin-indent); }
 
@@ -73,6 +74,7 @@
 .fin-group { margin-bottom: 10px; }
 
 .fin-errors { color: var(--text-error); margin-bottom: 12px; }
+.fin-warnings { color: var(--text-warning); margin-bottom: 12px; }
 
 .fin-income, .fin-positive { color: var(--color-green); }
 .fin-expense, .fin-negative { color: var(--color-red); }

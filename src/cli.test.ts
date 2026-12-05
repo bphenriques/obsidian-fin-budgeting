@@ -26,7 +26,8 @@ test("summary prints monthly and yearly totals", () => {
   const { out, code } = fin(vault(), "summary");
   assert.equal(code, 0);
   assert.match(out, /Unallocated\s+415\.00\s+4,980\.00/);
-  assert.match(out, /Shared transfer\s+277\.50\s+3,330\.00/);
+  assert.match(out, /To the joint account\s+277\.50\s+3,330\.00/);
+  assert.match(out, /Set aside for non-monthly bills\s+15\.00\s+180\.00/);
 });
 
 test("entries lists rows with their ids, matching without accents", () => {
@@ -38,13 +39,6 @@ test("entries lists rows with their ids, matching without accents", () => {
 test("sections lists the headings that hold a budget table", () => {
   assert.deepEqual(json(vault(), "sections").map((s: { heading: string }) => s.heading),
     ["Income", "Shared expenses", "Personal expenses", "Yearly", "Savings, with a per-row Type column"]);
-});
-
-test("what-if takes absolute amounts and changes nothing", () => {
-  const dir = vault();
-  assert.match(fin(dir, "summary", "--adjust", "budget.md:18=600").out, /Unallocated\s+415\.00\s+365\.00/);
-  assert.equal(json(dir, "summary", "--adjust", "budget.md:18=-100").changes[0].amount, -100);
-  assert.equal(note(dir), fixture);
 });
 
 test("set rewrites one amount and keeps the table aligned", () => {
@@ -65,7 +59,7 @@ test("set refuses a row whose category or amount changed", () => {
   const dir = vault();
   assert.match(fin(dir, "set", "budget.md:18", "--category", "Groceries", "--amount", "600").err, /is 'Home > Rent'; pass it as --category/);
   const { err, code } = fin(dir, "set", "budget.md:18", "--category", "Home > Rent", "--amount", "600", "--was", "450");
-  assert.equal(code, 2);
+  assert.equal(code, 4);
   assert.match(err, /changed since it was read: it now holds 500/);
   assert.equal(note(dir), fixture);
 });
@@ -130,7 +124,7 @@ test("--json gives programs plain numbers and row ids", () => {
   assert.equal(summary.year.sharedTransfer, 3330);
   assert.deepEqual(summary.problems, []);
   const [rent] = json(dir, "entries", "rent");
-  assert.deepEqual(rent, { id: "budget.md:18", category: "Home > Rent", description: "Rent", amount: 500, frequency: "monthly", kind: "expense", split: 0.5, monthly: 250 });
+  assert.deepEqual(rent, { id: "budget.md:18", category: "Home > Rent", description: "Rent", amount: 500, frequency: "monthly", kind: "expense", split: 0.5, monthly: 250, section: "Shared expenses" });
   const set = json(dir, "set", rent.id, "--category", rent.category, "--amount", "600");
   assert.equal(set.previous.amount, 500);
   assert.equal(set.set.amount, 600);
@@ -225,4 +219,33 @@ test("names are tidied: spacing around > and empty parts do not matter", () => {
   assert.equal(fin(dir, "set", "budget.md:18", "--category", "home>rent", "--amount", "600").code, 0);
   assert.deepEqual(json(dir, "rename-category", "--from", "Home", "--to", "House >").renamed.map((r: { to: string }) => r.to), ["House > Rent", "House > Utility"]);
   assert.match(fin(dir, "rename-category", "--from", "House", "--to", " > ").err, /--to cannot be empty/);
+});
+
+test("exit codes tell programs why a change was refused", () => {
+  const dir = vault();
+  assert.equal(fin(dir, "add", "--under", "savings", "--category", "X", "--amount", "5", "--type", "bogus").code, 3);
+  assert.equal(fin(dir, "rename-category", "--from", "Home", "--to", "House", "--count", "3").code, 4);
+  assert.match(fin(dir, "rename-category", "--from", "Home", "--to", "House", "--count", "two").err, /--count must be a number/);
+});
+
+test("sections lists every table with its monthly total; a second table under a heading gets a number", () => {
+  const dir = vault();
+  writeFileSync(join(dir, "budget.md"), `${fixture}\n<!-- fin:budget type=expense frequency=monthly -->\n\n| Category | Amount |\n| --- | ---: |\n| Books | 12 |\n`);
+  const found = json(dir, "sections");
+  const last = found[found.length - 1];
+  assert.deepEqual([last.heading, last.amount, last.rows], ["Savings, with a per-row Type column (2)", 12, 1]);
+  assert.equal(found[0].amount, 1050);
+  assert.equal(json(dir, "add", "--under", "Savings, with a per-row Type column (2)", "--category", "Pens", "--amount", "3").added.section,
+    "Savings, with a per-row Type column (2)");
+});
+
+test("add compares a marker's split default by value", () => {
+  const dir = vault();
+  assert.equal(fin(dir, "add", "--under", "shared", "--category", "Home > Water", "--amount", "30", "--split", "0,50").code, 0);
+});
+
+test("summary reports categories spelled more than one way; rename tells which kinds it spans", () => {
+  const dir = vault(fixture.replace("| Insurance | Insurance   |", "| groceries | Insurance   |"));
+  assert.deepEqual(json(dir, "summary").variants, [["Groceries", "groceries"]]);
+  assert.deepEqual(json(dir, "rename-category", "--from", "Emergency", "--to", "Reserve", "--dry-run").kinds, ["savings"]);
 });

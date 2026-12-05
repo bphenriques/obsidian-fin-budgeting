@@ -13,6 +13,7 @@ export interface Entry {
   shared: boolean;
   source: string;
   line: number;
+  section: string;
 }
 
 // Line numbers are 1-based; `end` is the table's last row.
@@ -22,6 +23,8 @@ export interface Table {
   end: number;
   header: string[];
   defaults: Record<string, string>;
+  // The heading above it, " (2)" for a second table under that heading, or the note's name above any heading.
+  section: string;
 }
 
 export interface Budget {
@@ -45,8 +48,15 @@ export interface Summary {
   shared: number;
   sharedTransfer: number;
   unallocated: number;
-  expenses: Group[];
-  savingsGroups: Group[];
+  // What non-monthly bills come to per period: the amount to put aside for them.
+  setAside: number;
+}
+
+export interface SectionTotal {
+  name: string;
+  source: string;
+  amount: number;
+  rows: number;
 }
 
 const MONTHS: Record<Frequency, number> = { monthly: 1, quarterly: 3, yearly: 12 };
@@ -80,6 +90,10 @@ export function parseAmount(raw: string): number {
   if (!grouped) return NaN;
   return Number(sign + groups.join("") + (frac ? "." + frac : ""));
 }
+
+// Names compared without case, accents or emoji variation selectors, and with " > " between parts.
+export const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+export const tidy = (s: string) => s.split(">").map(p => p.trim()).filter(Boolean).join(" > ");
 
 export function monthlyOf(amount: number, frequency: Frequency, split: number | null): number {
   return (amount / MONTHS[frequency]) * (split ?? 1);
@@ -115,8 +129,11 @@ export function parse(text: string, source: string): Budget {
   const entries: Entry[] = [];
   const errors: string[] = [];
   const tables: Table[] = [];
+  let heading = source.replace(/^.*\//, "").replace(/\.md$/, "");
+  const seen = new Map<string, number>();
 
   for (let i = 0; i < lines.length; i++) {
+    if (/^#{1,6}\s/.test(lines[i])) heading = lines[i].replace(/^#+\s*/, "").trim();
     const marker = MARKER_RE.exec(lines[i]);
     const at = `${source}:${i + 1}`;
     if (!marker) {
@@ -146,7 +163,10 @@ export function parse(text: string, source: string): Budget {
       continue;
     }
     const header = cells(table[0]).map(h => h.toLowerCase());
-    tables.push({ line: i + 1, headerLine: tableStart + 1, end: tableStart + table.length, header, defaults });
+    const nth = (seen.get(heading) ?? 0) + 1;
+    seen.set(heading, nth);
+    const section = nth > 1 ? `${heading} (${nth})` : heading;
+    tables.push({ line: i + 1, headerLine: tableStart + 1, end: tableStart + table.length, header, defaults, section });
     for (const col of ["category", "amount"]) {
       if (!header.includes(col)) errors.push(`${at}: missing column '${col}'`);
     }
@@ -200,6 +220,7 @@ export function parse(text: string, source: string): Budget {
         shared: split != null,
         source,
         line: tableStart + 3 + r,
+        section,
       });
     });
   }
@@ -235,6 +256,19 @@ export function byCategory(entries: Entry[], months = 1): Record<Kind, Group[]> 
   return { income: of("income"), expense: of("expense"), savings: of("savings") };
 }
 
+// Each section's total, in the order the notes list them.
+export function bySection(entries: Entry[], months = 1): SectionTotal[] {
+  return [...groupBy(entries, e => `${e.source}\n${e.section}`).values()].map(es => ({
+    name: es[0].section, source: es[0].source, amount: es.reduce((s, e) => s + e.monthly, 0) * months, rows: es.length,
+  }));
+}
+
+// Category names that differ only by case or accents, which would otherwise split one category in two.
+export function variants(entries: Entry[]): string[][] {
+  const names = [...new Set(entries.map(e => (e.sub ? `${e.category} > ${e.sub}` : e.category)))];
+  return [...groupBy(names, fold).values()].filter(g => g.length > 1);
+}
+
 // `months` scales the monthly view: 1 for a month, 12 for a year.
 export function summarize(entries: Entry[], months = 1): Summary {
   const total = (es: Entry[]) => es.reduce((s, e) => s + e.monthly, 0) * months;
@@ -251,7 +285,6 @@ export function summarize(entries: Entry[], months = 1): Summary {
     shared,
     sharedTransfer: total([...expense, ...savings].filter(e => e.shared)),
     unallocated: income - expenseTotal - savingsTotal,
-    expenses: groups(expense, total),
-    savingsGroups: groups(savings, total),
+    setAside: total(expense.filter(e => e.frequency !== "monthly")),
   };
 }
