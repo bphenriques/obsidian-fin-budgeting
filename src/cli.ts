@@ -7,15 +7,17 @@ const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>] [--
   summary [--period month|year|both] [--adjust <entry>=<amount>]...
   entries [query]
   sections
-  set <entry> --category <category> (--amount <amount> | --by <difference>) [--was <amount>] [--dry-run]
+  set <entry> --category <category> [--amount <amount> | --by <difference>] [--to-category <category>]
+      [--to-description <text>] [--was <amount>] [--dry-run]
   add [<note>] --under <heading> --category <category> --amount <amount>
       [--description <text>] [--type <type>] [--frequency <frequency>] [--split <share>] [--dry-run]
   remove <entry> --category <category> [--was <amount>] [--dry-run]
 
 <entry> is the path:line id that \`entries\` prints. Amounts are absolute, so --amount=-20 sets a refund; --by
-changes a row by a difference. --was refuses the change if the row no longer holds that amount. --dry-run checks
-and reports a change without saving it. --dir defaults to $FIN_DIR, then the current folder. --json prints the
-results as JSON for programs, with amounts as plain numbers.`;
+changes a row by a difference; --to-category and --to-description rename it in place. --was refuses the change
+if the row no longer holds that amount. --dry-run checks and reports a change without saving it.
+--dir defaults to $FIN_DIR, then the current folder. --json prints the results as JSON for programs, with
+amounts as plain numbers.`;
 
 const COMMANDS = ["summary", "entries", "sections", "set", "add", "remove"];
 
@@ -166,6 +168,8 @@ export function main(argv: string[]): string {
       by: { type: "string" },
       was: { type: "string" },
       "dry-run": { type: "boolean", default: false },
+      "to-category": { type: "string" },
+      "to-description": { type: "string" },
       under: { type: "string" },
       description: { type: "string" },
       type: { type: "string" },
@@ -224,19 +228,32 @@ export function main(argv: string[]): string {
     }
     case "set": {
       const [id] = args;
-      if (!id || (values.amount == null) === (values.by == null)) throw new Usage(USAGE);
+      const renames = { category: values["to-category"], description: values["to-description"] };
+      const amounts = [values.amount, values.by].filter(v => v != null).length;
+      if (!id || amounts > 1 || (!amounts && renames.category == null && renames.description == null)) throw new Usage(USAGE);
       const { note, entry, table } = findEntry(notes, id, values.category, values.was);
-      const column = table.header.indexOf("amount");
-      if (column < 0) throw new Usage(`${id} takes its amount from the marker; edit the marker instead`);
-      const value = values.amount != null ? amountOf(values.amount, "--amount") : entry.amount + amountOf(values.by!.replace(/^\+/, ""), "--by");
+      const value = values.amount != null ? amountOf(values.amount, "--amount")
+        : values.by != null ? entry.amount + amountOf(values.by.replace(/^\+/, ""), "--by") : entry.amount;
       const lines = note.text.split("\n");
-      const row = lines[entry.line - 1];
-      const cell = cellSpans(row)[column];
-      const right = cellSpans(lines[table.headerLine])[column]?.text.endsWith(":") ?? false;
-      lines[entry.line - 1] = row.slice(0, cell.start) + fit(amountText(value, lines, table), cell.end - cell.start, right) + row.slice(cell.end);
+      const cells: Record<string, string> = {};
+      if (amounts) cells.amount = amountText(value, lines, table);
+      for (const [column, raw] of Object.entries(renames)) if (raw != null) cells[column] = cellValue(raw, `--to-${column}`);
+      for (const [column, text] of Object.entries(cells)) {
+        const k = table.header.indexOf(column);
+        if (k < 0) throw new Usage(`the table holding ${id} has no ${column} column${column === "amount" ? "; edit the marker instead" : ""}`);
+        const row = lines[entry.line - 1];
+        const cell = cellSpans(row)[k];
+        const right = cellSpans(lines[table.headerLine])[k]?.text.endsWith(":") ?? false;
+        lines[entry.line - 1] = row.slice(0, cell.start) + fit(text, cell.end - cell.start, right) + row.slice(cell.end);
+      }
       const change = write(dir, notes, note, lines, dryRun);
-      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}.`,
-        { set: rowOf(change.saved.entries.find(e => e.line === entry.line)!), from: entry.amount }, change, fmt);
+      const updated = change.saved.entries.find(e => e.line === entry.line)!;
+      const what = [
+        renames.category != null && `category -> '${fullCategory(updated)}'`,
+        renames.description != null && `description -> '${updated.description}'`,
+        amounts && `${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}`,
+      ].filter(Boolean).join(", ");
+      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${what}.`, { set: rowOf(updated), previous: rowOf(entry), from: entry.amount }, change, fmt);
     }
     case "add": {
       const [path] = args;
@@ -257,7 +274,8 @@ export function main(argv: string[]): string {
         description: cellValue(values.description ?? "", "--description"), type: cellValue(values.type ?? "", "--type"),
         frequency: cellValue(values.frequency ?? "", "--frequency"), split: cellValue(values.split ?? "", "--split"),
       };
-      const missing = Object.keys(fields).filter(f => fields[f] && !table.header.includes(f));
+      // A value the table has no column for is fine when it is that table's marker default anyway.
+      const missing = Object.keys(fields).filter(f => fields[f] && !table.header.includes(f) && fold(fields[f]) !== fold(table.defaults[f] ?? ""));
       if (missing.length) throw new Usage(`the table under '${matches[0].heading}' has no ${missing.join(", ")} column`);
       const delimiter = cellSpans(lines[table.headerLine]);
       const cells = table.header.map((h, k) => {

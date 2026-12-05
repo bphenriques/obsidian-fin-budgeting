@@ -136,3 +136,27 @@ test("--json gives programs plain numbers and row ids", () => {
   assert.equal(set.set.amount, 600);
   assert.equal(set.after.unallocated - set.before.unallocated, -50);
 });
+
+test("set renames a row in place, keeping its amount", () => {
+  const dir = vault();
+  const r = json(dir, "set", "budget.md:26", "--category", "Groceries", "--to-category", "Food > Groceries", "--to-description", "Weekly shop");
+  assert.equal(r.previous.category, "Groceries");
+  assert.deepEqual([r.set.category, r.set.description, r.set.amount], ["Food > Groceries", "Weekly shop", 200]);
+  assert.equal(r.after.unallocated, r.before.unallocated);
+  assert.match(note(dir), /^\| Food > Groceries \| Weekly shop \| {4}200 \|$/m);
+  assert.match(fin(dir, "set", "budget.md:26", "--category", "Food > Groceries", "--to-category", "x\ny").err, /cannot contain line breaks/);
+});
+
+test("set can rename and change the amount together, but not with two amounts", () => {
+  const dir = vault();
+  const r = json(dir, "set", "budget.md:26", "--category", "Groceries", "--to-category", "Food", "--amount", "250");
+  assert.deepEqual([r.set.category, r.set.amount], ["Food", 250]);
+  assert.equal(fin(dir, "set", "budget.md:26", "--category", "Food", "--amount", "1", "--by", "2").code, 2);
+  assert.equal(fin(dir, "set", "budget.md:26", "--category", "Food").code, 2);
+});
+
+test("add accepts a value the table lacks a column for when it is the marker default", () => {
+  const dir = vault();
+  assert.equal(json(dir, "add", "--under", "personal", "--category", "Gym", "--amount", "35", "--type", "Expense").added.kind, "expense");
+  assert.match(fin(dir, "add", "--under", "personal", "--category", "X", "--amount", "5", "--type", "savings").err, /has no type column/);
+});
