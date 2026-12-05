@@ -160,3 +160,53 @@ test("add accepts a value the table lacks a column for when it is the marker def
   assert.equal(json(dir, "add", "--under", "personal", "--category", "Gym", "--amount", "35", "--type", "Expense").added.kind, "expense");
   assert.match(fin(dir, "add", "--under", "personal", "--category", "X", "--amount", "5", "--type", "savings").err, /has no type column/);
 });
+
+test("categories lists each kind's categories with sub-categories and row counts", () => {
+  const { expense, savings } = json(vault(), "categories");
+  assert.deepEqual(expense.map((g: { name: string }) => g.name), ["Home", "Groceries", "Insurance"]);
+  assert.deepEqual([expense[0].amount, expense[0].rows, expense[0].items.length], [257.5, 2, 2]);
+  assert.equal(savings.find((g: { name: string }) => g.name === "Emergency").rows, 2);
+  assert.equal(json(vault(), "categories", "--period", "year").expense[0].amount, 3090);
+});
+
+const categoriesOf = (dir: string) => json(dir, "entries").map((r: { category: string }) => r.category);
+
+test("rename-category renames a category and its sub-categories", () => {
+  const dir = vault();
+  const r = json(dir, "rename-category", "--from", "home", "--to", "House");
+  assert.deepEqual(r.renamed.map((x: { to: string }) => x.to), ["House > Rent", "House > Utility"]);
+  assert.equal(r.merged, false);
+  assert.equal(r.after.unallocated, r.before.unallocated);
+  assert.match(note(dir), /^\| House > Rent {3}\| Rent {8}\|/m);
+  assert.ok(categoriesOf(dir).includes("House > Utility"));
+});
+
+test("rename-category renames one sub-category and leaves its siblings", () => {
+  const dir = vault();
+  json(dir, "rename-category", "--from", "Home>Rent", "--to", "Home > Lease");
+  const names = categoriesOf(dir);
+  assert.ok(names.includes("Home > Lease") && names.includes("Home > Utility") && !names.includes("Home > Rent"));
+});
+
+test("rename-category merges into an existing category and says so", () => {
+  const dir = vault();
+  assert.equal(json(dir, "rename-category", "--from", "Insurance", "--to", "Groceries").merged, true);
+  assert.equal(json(dir, "categories").expense.find((g: { name: string }) => g.name === "Groceries").rows, 2);
+});
+
+test("rename-category refuses no match, a changed count, and line breaks; a dry run writes nothing", () => {
+  const dir = vault();
+  assert.match(fin(dir, "rename-category", "--from", "Nope", "--to", "X").err, /no category 'Nope'/);
+  assert.match(fin(dir, "rename-category", "--from", "Home", "--to", "House", "--count", "3").err, /changed since it was read: it now has 2 rows/);
+  assert.match(fin(dir, "rename-category", "--from", "Home", "--to", "A\nB").err, /cannot contain line breaks/);
+  assert.equal(json(dir, "rename-category", "--from", "Home", "--to", "House", "--count", "2", "--dry-run").renamed.length, 2);
+  assert.equal(note(dir), fixture);
+});
+
+test("rename-category changes every note that holds the category", () => {
+  const dir = vault();
+  writeFileSync(join(dir, "extra.md"), "<!-- fin:budget type=expense frequency=monthly -->\n\n| Category | Amount |\n| --- | ---: |\n| Home > Cleaning | 40 |\n");
+  const r = json(dir, "rename-category", "--from", "Home", "--to", "House");
+  assert.deepEqual(r.notes.sort(), ["budget.md", "extra.md"]);
+  assert.match(readFileSync(join(dir, "extra.md"), "utf8"), /\| House > Cleaning \|/);
+});

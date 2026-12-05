@@ -33,6 +33,7 @@ export interface Budget {
 export interface Group {
   name: string;
   amount: number;
+  rows: number;
   items: { name: string; amount: number }[];
 }
 
@@ -222,8 +223,16 @@ function groups(entries: Entry[], total: (es: Entry[]) => number): Group[] {
   return [...groupBy(entries, e => e.category)].map(([name, es]) => ({
     name,
     amount: total(es),
+    rows: es.length,
     items: [...groupBy(es, e => e.sub)].map(([sub, xs]) => ({ name: sub, amount: total(xs) })).sort(byAmount),
   })).sort(byAmount);
+}
+
+// Each kind's categories, largest first, with their sub-categories and row counts.
+export function byCategory(entries: Entry[], months = 1): Record<Kind, Group[]> {
+  const total = (es: Entry[]) => es.reduce((s, e) => s + e.monthly, 0) * months;
+  const of = (kind: Kind) => groups(entries.filter(e => e.kind === kind), total);
+  return { income: of("income"), expense: of("expense"), savings: of("savings") };
 }
 
 // `months` scales the monthly view: 1 for a month, 12 for a year.

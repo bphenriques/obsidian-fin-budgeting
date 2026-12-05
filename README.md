@@ -66,10 +66,12 @@ Not in the community store. Install with [BRAT](https://github.com/TfTHacker/obs
 ```text
 fin summary [--period month|year|both] [--adjust <entry>=<amount>]...
 fin entries [query]
+fin categories [--period month|year]
 fin sections
 fin set <entry> --category <category> [--amount <amount> | --by <difference>] [--to-category <category>] [--to-description <text>] [--was <amount>] [--dry-run]
 fin add [<note>] --under <heading> --category <category> --amount <amount> [--description ...] [--type ...] [--frequency ...] [--split ...] [--dry-run]
 fin remove <entry> --category <category> [--was <amount>] [--dry-run]
+fin rename-category --from <category> --to <name> [--count <rows>] [--dry-run]
 ```
 
 `entries` prints each row's `path:line` id. The write commands take that id plus the row's category as a
@@ -77,6 +79,8 @@ guard (and `--was` its amount), keep the table aligned, refuse a change that wou
 of its cell, and print totals before and after. Amounts are absolute (`--amount=-20` is a refund); `--by` adds a
 difference, and `--to-category`/`--to-description` rename a row in place. `--dry-run` checks a change without
 saving it, `--adjust` answers what-if questions, and `--json` prints results as JSON for programs.
+`categories` totals each category; `rename-category` renames one and everything under it across notes, merging
+into an existing name if there is one.
 
 ## Development
 

@@ -1,25 +1,28 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { type Entry, type Summary, type Table, cellSpans, monthlyOf, parse, parseAmount, summarize } from "./core.ts";
+import { type Entry, type Summary, type Table, byCategory, cellSpans, monthlyOf, parse, parseAmount, summarize } from "./core.ts";
 
 const USAGE = `usage: fin <command> [--dir <folder>] [--currency <ISO code>] [--json]
   summary [--period month|year|both] [--adjust <entry>=<amount>]...
   entries [query]
+  categories [--period month|year]
   sections
   set <entry> --category <category> [--amount <amount> | --by <difference>] [--to-category <category>]
       [--to-description <text>] [--was <amount>] [--dry-run]
   add [<note>] --under <heading> --category <category> --amount <amount>
       [--description <text>] [--type <type>] [--frequency <frequency>] [--split <share>] [--dry-run]
   remove <entry> --category <category> [--was <amount>] [--dry-run]
+  rename-category --from <category> --to <name> [--count <rows>] [--dry-run]
 
 <entry> is the path:line id that \`entries\` prints. Amounts are absolute, so --amount=-20 sets a refund; --by
 changes a row by a difference; --to-category and --to-description rename it in place. --was refuses the change
-if the row no longer holds that amount. --dry-run checks and reports a change without saving it.
---dir defaults to $FIN_DIR, then the current folder. --json prints the results as JSON for programs, with
-amounts as plain numbers.`;
+if the row no longer holds that amount. rename-category renames a category and everything under it, in every
+note, merging into an existing name if there is one; --count refuses if the number of rows it matches changed.
+--dry-run checks and reports a change without saving it. --dir defaults to $FIN_DIR, then the current folder.
+--json prints the results as JSON for programs, with amounts as plain numbers.`;
 
-const COMMANDS = ["summary", "entries", "sections", "set", "add", "remove"];
+const COMMANDS = ["summary", "entries", "categories", "sections", "set", "add", "remove", "rename-category"];
 
 class Usage extends Error {}
 
@@ -136,10 +139,15 @@ function newProblems(before: string[], after: string[]): string[] {
   });
 }
 
-function write(dir: string, notes: Note[], note: Note, lines: string[], dryRun: boolean) {
+function check(dir: string, note: Note, lines: string[]): Note {
   const after = load(dir, note.path, lines.join("\n"));
   const fresh = newProblems(note.errors, after.errors);
   if (fresh.length) throw new Usage(`not saved, the change would add problems:\n${fresh.map(e => `  ${e}`).join("\n")}`);
+  return after;
+}
+
+function write(dir: string, notes: Note[], note: Note, lines: string[], dryRun: boolean) {
+  const after = check(dir, note, lines);
   if (!dryRun) writeFileSync(join(dir, note.path), after.text);
   return { saved: after, before: notes.flatMap(n => n.entries), after: notes.flatMap(n => (n === note ? after : n).entries) };
 }
@@ -170,6 +178,9 @@ export function main(argv: string[]): string {
       "dry-run": { type: "boolean", default: false },
       "to-category": { type: "string" },
       "to-description": { type: "string" },
+      from: { type: "string" },
+      to: { type: "string" },
+      count: { type: "string" },
       under: { type: "string" },
       description: { type: "string" },
       type: { type: "string" },
@@ -287,6 +298,52 @@ export function main(argv: string[]): string {
       const change = write(dir, notes, note, lines, dryRun);
       return report(json, dryRun, `Added ${note.path}:${table.end + 1} '${values.category}': ${fmt(amount)}.`,
         { added: rowOf(change.saved.entries.find(e => e.line === table.end + 1)!) }, change, fmt);
+    }
+    case "categories": {
+      const months = { month: 1, year: 12 }[values.period === "both" ? "month" : values.period];
+      if (!months) throw new Usage("--period must be month or year");
+      const kinds = byCategory(entries, months);
+      if (json) return JSON.stringify(kinds);
+      return Object.entries(kinds).filter(([, gs]) => gs.length).map(([kind, gs]) => [
+        `${kind[0].toUpperCase()}${kind.slice(1)}`,
+        ...gs.flatMap(g => [`  ${g.name}  ${fmt(g.amount)} (${g.rows} row${g.rows === 1 ? "" : "s"})`,
+          ...g.items.filter(i => i.name).map(i => `    ${i.name}  ${fmt(i.amount)}`)]),
+      ].join("\n")).join("\n\n");
+    }
+    case "rename-category": {
+      if (!values.from || values.to == null) throw new Usage(USAGE);
+      const tidy = (s: string) => s.split(">").map(p => p.trim()).join(" > ");
+      const from = fold(tidy(values.from));
+      const to = cellValue(tidy(values.to), "--to");
+      if (!to) throw new Usage("--to cannot be empty");
+      const under = (e: Entry, name: string) => fold(fullCategory(e)) === name || fold(fullCategory(e)).startsWith(`${name} > `);
+      const matched = entries.filter(e => under(e, from));
+      if (!matched.length) throw new Usage(`no category '${values.from}'; list them with \`fin categories\``);
+      if (values.count != null && Number(values.count) !== matched.length) {
+        throw new Usage(`'${values.from}' changed since it was read: it now has ${matched.length} rows`);
+      }
+      const renamed = (e: Entry) => to + fullCategory(e).slice(from.length);
+      // Every note is rewritten and checked before any is saved, so a refusal leaves them all untouched.
+      const changed = notes.filter(n => matched.some(e => e.source === n.path)).map(note => {
+        const lines = note.text.split("\n");
+        for (const e of matched.filter(m => m.source === note.path)) {
+          const table = note.tables.find(t => t.headerLine < e.line && e.line <= t.end)!;
+          const k = table.header.indexOf("category");
+          if (k < 0) throw new Usage(`${e.source}:${e.line} takes its category from the marker; edit the marker instead`);
+          const row = lines[e.line - 1];
+          const cell = cellSpans(row)[k];
+          lines[e.line - 1] = row.slice(0, cell.start) + fit(renamed(e), cell.end - cell.start, false) + row.slice(cell.end);
+        }
+        return { note, after: check(dir, note, lines) };
+      });
+      if (!dryRun) for (const { note, after } of changed) writeFileSync(join(dir, note.path), after.text);
+      const merged = entries.some(e => !matched.includes(e) && under(e, fold(to)));
+      const result = notes.flatMap(n => changed.find(c => c.note === n)?.after.entries ?? n.entries);
+      const rows = matched.map(e => ({ id: `${e.source}:${e.line}`, from: fullCategory(e), to: renamed(e) }));
+      if (json) {
+        return JSON.stringify({ renamed: rows, notes: changed.map(c => c.note.path), merged, dryRun, before: figures(summarize(entries)), after: figures(summarize(result)) });
+      }
+      return `${dryRun ? "Not saved (dry run): " : ""}Renamed ${rows.length} row${rows.length === 1 ? "" : "s"} in ${changed.length} note${changed.length === 1 ? "" : "s"}${merged ? `, merging into the existing '${to}'` : ""}:\n${rows.map(r => `  ${r.id}  ${r.from} -> ${r.to}`).join("\n")}`;
     }
     case "remove": {
       const [id] = args;
