@@ -41,6 +41,7 @@ function load(dir: string, path: string, text = readFileSync(join(dir, path), "u
 }
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+const tidy = (s: string) => s.split(">").map(p => p.trim()).filter(Boolean).join(" > ");
 const fullCategory = (e: Entry) => (e.sub ? `${e.category} > ${e.sub}` : e.category);
 const same = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
@@ -93,7 +94,7 @@ function findEntry(notes: Note[], id: string, category: string | undefined, was:
   const note = notes.find(n => n.path === m[1]);
   const entry = note?.entries.find(e => e.line === Number(m[2]));
   if (!note || !entry) throw new Usage(`no budget row at ${id}; list them again with \`fin entries\``);
-  if (!category || fold(category) !== fold(fullCategory(entry))) {
+  if (!category || fold(tidy(category)) !== fold(fullCategory(entry))) {
     throw new Usage(`${id} is '${fullCategory(entry)}'; pass it as --category to confirm`);
   }
   if (was != null && !same(amountOf(was, "--was"), entry.amount)) {
@@ -251,7 +252,7 @@ export function main(argv: string[]): string {
       for (const [column, raw] of Object.entries(renames)) if (raw != null) cells[column] = cellValue(raw, `--to-${column}`);
       for (const [column, text] of Object.entries(cells)) {
         const k = table.header.indexOf(column);
-        if (k < 0) throw new Usage(`the table holding ${id} has no ${column} column${column === "amount" ? "; edit the marker instead" : ""}`);
+        if (k < 0) throw new Usage(`the table holding ${id} has no ${column} column`);
         const row = lines[entry.line - 1];
         const cell = cellSpans(row)[k];
         const right = cellSpans(lines[table.headerLine])[k]?.text.endsWith(":") ?? false;
@@ -264,7 +265,7 @@ export function main(argv: string[]): string {
         renames.description != null && `description -> '${updated.description}'`,
         amounts && `${fmt(entry.amount)} -> ${fmt(value)} ${entry.frequency}`,
       ].filter(Boolean).join(", ");
-      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${what}.`, { set: rowOf(updated), previous: rowOf(entry), from: entry.amount }, change, fmt);
+      return report(json, dryRun, `Set ${id} '${fullCategory(entry)}': ${what}.`, { set: rowOf(updated), previous: rowOf(entry) }, change, fmt);
     }
     case "add": {
       const [path] = args;
@@ -312,9 +313,8 @@ export function main(argv: string[]): string {
     }
     case "rename-category": {
       if (!values.from || values.to == null) throw new Usage(USAGE);
-      const tidy = (s: string) => s.split(">").map(p => p.trim()).join(" > ");
       const from = fold(tidy(values.from));
-      const to = cellValue(tidy(values.to), "--to");
+      const to = tidy(values.to);
       if (!to) throw new Usage("--to cannot be empty");
       const under = (e: Entry, name: string) => fold(fullCategory(e)) === name || fold(fullCategory(e)).startsWith(`${name} > `);
       const matched = entries.filter(e => under(e, from));
@@ -322,26 +322,26 @@ export function main(argv: string[]): string {
       if (values.count != null && Number(values.count) !== matched.length) {
         throw new Usage(`'${values.from}' changed since it was read: it now has ${matched.length} rows`);
       }
-      const renamed = (e: Entry) => to + fullCategory(e).slice(from.length);
+      // By parts, not characters: folding drops marks, so a folded name can be shorter than the one written.
+      const depth = from.split(" > ").length;
+      const renamed = (e: Entry) => [to, ...fullCategory(e).split(" > ").slice(depth)].join(" > ");
       // Every note is rewritten and checked before any is saved, so a refusal leaves them all untouched.
       const changed = notes.filter(n => matched.some(e => e.source === n.path)).map(note => {
         const lines = note.text.split("\n");
         for (const e of matched.filter(m => m.source === note.path)) {
           const table = note.tables.find(t => t.headerLine < e.line && e.line <= t.end)!;
           const k = table.header.indexOf("category");
-          if (k < 0) throw new Usage(`${e.source}:${e.line} takes its category from the marker; edit the marker instead`);
           const row = lines[e.line - 1];
           const cell = cellSpans(row)[k];
-          lines[e.line - 1] = row.slice(0, cell.start) + fit(renamed(e), cell.end - cell.start, false) + row.slice(cell.end);
+          lines[e.line - 1] = row.slice(0, cell.start) + fit(cellValue(renamed(e), "--to"), cell.end - cell.start, false) + row.slice(cell.end);
         }
         return { note, after: check(dir, note, lines) };
       });
       if (!dryRun) for (const { note, after } of changed) writeFileSync(join(dir, note.path), after.text);
       const merged = entries.some(e => !matched.includes(e) && under(e, fold(to)));
-      const result = notes.flatMap(n => changed.find(c => c.note === n)?.after.entries ?? n.entries);
       const rows = matched.map(e => ({ id: `${e.source}:${e.line}`, from: fullCategory(e), to: renamed(e) }));
       if (json) {
-        return JSON.stringify({ renamed: rows, notes: changed.map(c => c.note.path), merged, dryRun, before: figures(summarize(entries)), after: figures(summarize(result)) });
+        return JSON.stringify({ renamed: rows, notes: changed.map(c => c.note.path), merged, dryRun });
       }
       return `${dryRun ? "Not saved (dry run): " : ""}Renamed ${rows.length} row${rows.length === 1 ? "" : "s"} in ${changed.length} note${changed.length === 1 ? "" : "s"}${merged ? `, merging into the existing '${to}'` : ""}:\n${rows.map(r => `  ${r.id}  ${r.from} -> ${r.to}`).join("\n")}`;
     }

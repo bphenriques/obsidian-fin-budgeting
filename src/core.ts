@@ -148,7 +148,7 @@ export function parse(text: string, source: string): Budget {
     const header = cells(table[0]).map(h => h.toLowerCase());
     tables.push({ line: i + 1, headerLine: tableStart + 1, end: tableStart + table.length, header, defaults });
     for (const col of ["category", "amount"]) {
-      if (!header.includes(col) && !(col in defaults)) errors.push(`${at}: missing column '${col}'`);
+      if (!header.includes(col)) errors.push(`${at}: missing column '${col}'`);
     }
     // Other columns are free-form notes, but a near-miss of a known one would be silently ignored
     // (a "Freq" column would count yearly amounts as monthly).

@@ -132,7 +132,7 @@ test("--json gives programs plain numbers and row ids", () => {
   const [rent] = json(dir, "entries", "rent");
   assert.deepEqual(rent, { id: "budget.md:18", category: "Home > Rent", description: "Rent", amount: 500, frequency: "monthly", kind: "expense", split: 0.5, monthly: 250 });
   const set = json(dir, "set", rent.id, "--category", rent.category, "--amount", "600");
-  assert.equal(set.from, 500);
+  assert.equal(set.previous.amount, 500);
   assert.equal(set.set.amount, 600);
   assert.equal(set.after.unallocated - set.before.unallocated, -50);
 });
@@ -176,7 +176,6 @@ test("rename-category renames a category and its sub-categories", () => {
   const r = json(dir, "rename-category", "--from", "home", "--to", "House");
   assert.deepEqual(r.renamed.map((x: { to: string }) => x.to), ["House > Rent", "House > Utility"]);
   assert.equal(r.merged, false);
-  assert.equal(r.after.unallocated, r.before.unallocated);
   assert.match(note(dir), /^\| House > Rent {3}\| Rent {8}\|/m);
   assert.ok(categoriesOf(dir).includes("House > Utility"));
 });
@@ -209,4 +208,21 @@ test("rename-category changes every note that holds the category", () => {
   const r = json(dir, "rename-category", "--from", "Home", "--to", "House");
   assert.deepEqual(r.notes.sort(), ["budget.md", "extra.md"]);
   assert.match(readFileSync(join(dir, "extra.md"), "utf8"), /\| House > Cleaning \|/);
+});
+
+test("rename-category keeps names with emoji and accents whole", () => {
+  const dir = vault();
+  writeFileSync(join(dir, "trips.md"), "<!-- fin:budget type=expense frequency=yearly -->\n\n| Category | Amount |\n| --- | ---: |\n| ✈️ Viagens > Voos | 300 |\n| Poupança > Férias | 100 |\n");
+  json(dir, "rename-category", "--from", "✈️ Viagens", "--to", "Ferias");
+  json(dir, "rename-category", "--from", "poupanca", "--to", "Reserva");
+  const text = readFileSync(join(dir, "trips.md"), "utf8");
+  assert.match(text, /\| Ferias > Voos +\|/);
+  assert.match(text, /\| Reserva > Férias +\|/);
+});
+
+test("names are tidied: spacing around > and empty parts do not matter", () => {
+  const dir = vault();
+  assert.equal(fin(dir, "set", "budget.md:18", "--category", "home>rent", "--amount", "600").code, 0);
+  assert.deepEqual(json(dir, "rename-category", "--from", "Home", "--to", "House >").renamed.map((r: { to: string }) => r.to), ["House > Rent", "House > Utility"]);
+  assert.match(fin(dir, "rename-category", "--from", "House", "--to", " > ").err, /--to cannot be empty/);
 });
