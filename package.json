@@ -2,15 +2,25 @@
   "name": "obsidian-fin-budgeting",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
   "scripts": {
     "build": "esbuild src/main.ts --bundle --format=cjs --platform=browser --target=es2022 --external:obsidian --outfile=main.js",
+    "dev": "npm run build -- --watch",
     "check": "tsc",
+    "lint": "eslint .",
     "test": "node --test src/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
     "esbuild": "0.28.2",
+    "eslint": "9.39.5",
+    "eslint-plugin-obsidianmd": "0.6.0",
+    "globals": "17.15.0",
+    "jiti": "2.7.0",
     "obsidian": "1.14.4",
-    "typescript": "7.0.2"
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
   }
 }

@@ -12,7 +12,7 @@
       };
     in
     {
-      # The CLI needs only core.ts and Node built-ins, so nixpkgs' esbuild bundles it without the npm lockfile.
+      # The CLI needs only its own modules and Node built-ins, so nixpkgs' esbuild bundles it without the npm lockfile.
       packages = forAllSystems (pkgs: {
         default = pkgs.stdenvNoCC.mkDerivation {
           pname = "fin";

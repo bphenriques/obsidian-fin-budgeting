@@ -71,7 +71,11 @@ Run `fin` for its commands.
 ```sh
 nix develop     # or any Node 24
 npm ci
-npm run check && npm test && npm run build
+npm run check && npm run lint && npm test && npm run build
 ```
+
+`src/markdown.ts` is the note format, `src/budget.ts` the fields and rules, `src/report.ts` the totals, and
+`src/notes.ts` joins them and makes every edit. A different note layout changes `markdown.ts`, and the wording of
+a few problem messages.
 
 Release by bumping `manifest.json` and `versions.json`, then pushing a tag with the same version.

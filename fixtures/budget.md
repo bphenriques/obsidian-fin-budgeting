@@ -1,6 +1,6 @@
 # Example budget
 
-Made-up figures used by the tests. Update the expected totals in `src/core.test.ts` when editing.
+Made-up figures used by the tests. Update the expected totals in `src/report.test.ts` when editing.
 
 ## Income
 <!-- fin:budget type=income -->

@@ -2,7 +2,10 @@ import {
   App, Editor, type EditorPosition, EditorSuggest, type EditorSuggestContext, type EditorSuggestTriggerInfo,
   MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml,
 } from "obsidian";
-import { type Entry, type Group, type Summary, byCategory, bySection, cellSpans, fold, fullCategory, noteName, parse, summarize, variants } from "./core.ts";
+import { type Entry, fold } from "./budget.ts";
+import { cellAt, noteName } from "./markdown.ts";
+import { isBudgetNote, parseNote } from "./notes.ts";
+import { type Group, type Summary, byCategory, bySection, summarize, variants } from "./report.ts";
 
 interface Settings {
   currency: string;
@@ -10,10 +13,18 @@ interface Settings {
 
 const DEFAULT_SETTINGS: Settings = { currency: "" };
 
-const VIEWS = ["overview", "expenses", "savings", "sections"] as const;
 const PERIODS = ["month", "year", "both"] as const;
-type View = (typeof VIEWS)[number];
 type Period = (typeof PERIODS)[number];
+
+// Each view the block can show, in the order it shows them all.
+const RENDER = {
+  overview: (r: Renderer, entries: Entry[], period: Period, updated: number) => r.overview(entries, period, updated),
+  expenses: (r: Renderer, entries: Entry[], period: Period) => r.groups(entries, period, "expense"),
+  savings: (r: Renderer, entries: Entry[], period: Period) => r.groups(entries, period, "savings"),
+  sections: (r: Renderer, entries: Entry[], period: Period) => r.sections(entries, period),
+};
+type View = keyof typeof RENDER;
+const VIEWS = Object.keys(RENDER) as View[];
 
 interface Options {
   view?: View;
@@ -25,7 +36,7 @@ export default class FinBudgeting extends Plugin {
   settings: Settings = DEFAULT_SETTINGS;
 
   async onload() {
-    this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData()) };
+    this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<Settings> | null) };
     this.addSettingTab(new FinSettingTab(this.app, this));
     this.registerMarkdownCodeBlockProcessor("fin", (source, el, ctx) => {
       ctx.addChild(new FinBlock(el, this, source, ctx.sourcePath));
@@ -49,11 +60,12 @@ function parseOptions(source: string, notePath: string): Options {
   }
   if (o.view != null && !VIEWS.includes(o.view as View)) throw new Error(`view must be one of ${VIEWS.join(", ")}`);
   if (o.period != null && !PERIODS.includes(o.period as Period)) throw new Error(`period must be one of ${PERIODS.join(", ")}`);
+  if (o.folder != null && typeof o.folder !== "string" && typeof o.folder !== "number") throw new Error("folder must be a path");
   const noteFolder = notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "";
   return {
     view: o.view as View | undefined,
     period: (o.period as Period | undefined) ?? "month",
-    folder: String(o.folder ?? noteFolder).replace(/\/+$/, ""),
+    folder: String((o.folder as string | number | undefined) ?? noteFolder).replace(/\/+$/, ""),
   };
 }
 
@@ -96,24 +108,18 @@ class FinBlock extends MarkdownRenderChild {
       const texts = await Promise.all(files.map(f => vault.cachedRead(f)));
       if (generation !== this.generation) return;
 
-      const parsed = files.map((f, i) => ({ file: f, budget: parse(texts[i], f.path) })).filter(p => p.budget.tables.length > 0 || p.budget.errors.length > 0);
-      const errors = parsed.flatMap(p => p.budget.errors);
+      const parsed = files.map((file, i) => ({ file, note: parseNote(texts[i], file.path) })).filter(p => isBudgetNote(p.note));
+      const errors = parsed.flatMap(p => p.note.problems);
       if (parsed.length === 0) {
         notice(root, "1 problem", [`No <!-- fin:budget --> tables in '${options.folder || "/"}'.`]);
       } else {
         if (errors.length) notice(root, `${errors.length} problem${errors.length === 1 ? "" : "s"}, totals leave these rows out`, errors);
-        const entries = parsed.flatMap(p => p.budget.entries);
+        const entries = parsed.flatMap(p => p.note.entries);
         const spellings = variants(entries);
         if (spellings.length) notice(root, "categories spelled more than one way", spellings.map(g => g.join(" / ")), "fin-warnings");
         const updated = Math.max(...parsed.map(p => p.file.stat.mtime));
         const r = new Renderer(root, this.plugin.settings.currency, this.open);
-        const views: View[] = options.view ? [options.view] : [...VIEWS];
-        for (const view of views) {
-          if (view === "overview") r.overview(entries, options.period, updated);
-          if (view === "expenses") r.groups(entries, options.period, "expense");
-          if (view === "savings") r.groups(entries, options.period, "savings");
-          if (view === "sections") r.sections(entries, options.period);
-        }
+        (options.view ? [options.view] : VIEWS).forEach(view => RENDER[view](r, entries, options.period, updated));
       }
     } catch (e) {
       notice(root, "1 problem", [e instanceof Error ? e.message : String(e)]);
@@ -177,7 +183,7 @@ class Renderer {
   overview(entries: Entry[], period: Period, updated: number) {
     const months = period === "both" ? [1, 12] : [period === "year" ? 12 : 1];
     const cols = months.map(m => summarize(entries, m));
-    const v = (key: keyof Summary) => cols.map(c => c[key] as number);
+    const v = (key: keyof Summary) => cols.map(c => c[key]);
     const { income, unallocated } = cols[0];
     const hasShared = entries.some(e => e.split != null);
 
@@ -263,17 +269,9 @@ class CategorySuggest extends EditorSuggest<string> {
   }
 
   onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
+    const cell = cellAt(n => editor.getLine(n), cursor.line, cursor.ch, "category");
+    if (!cell) return null;
     const line = editor.getLine(cursor.line);
-    if (!line.trimStart().startsWith("|")) return null;
-    let top = cursor.line;
-    while (top > 0 && editor.getLine(top - 1).trimStart().startsWith("|")) top--;
-    if (cursor.line < top + 2) return null;   // the header and delimiter rows
-    let above = top - 1;
-    while (above >= 0 && editor.getLine(above).trim() === "") above--;
-    if (above < 0 || !/^\s*<!--\s*fin:budget/i.test(editor.getLine(above))) return null;
-    const column = cellSpans(editor.getLine(top)).findIndex(c => c.text.toLowerCase() === "category");
-    const cell = cellSpans(line)[column];
-    if (column < 0 || !cell || cursor.ch < cell.start || cursor.ch > cell.end) return null;
     const typed = line.slice(cell.start, cursor.ch).trimStart();
     const end = Math.max(cursor.ch, cell.start + line.slice(cell.start, cell.end).trimEnd().length);
     return { start: { line: cursor.line, ch: cursor.ch - typed.length }, end: { line: cursor.line, ch: end }, query: typed };
@@ -291,8 +289,8 @@ class CategorySuggest extends EditorSuggest<string> {
   private async load(folder: string): Promise<string[]> {
     const { vault } = this.app;
     const files = vault.getMarkdownFiles().filter(f => (f.parent?.path ?? "") === folder);
-    const entries = (await Promise.all(files.map(async f => parse(await vault.cachedRead(f), f.path).entries))).flat();
-    return [...new Set(entries.map(fullCategory))].sort((a, b) => a.localeCompare(b));
+    const entries = (await Promise.all(files.map(async f => parseNote(await vault.cachedRead(f), f.path).entries))).flat();
+    return [...new Set(entries.map(e => e.category))].sort((a, b) => a.localeCompare(b));
   }
 
   renderSuggestion(name: string, el: HTMLElement) {
