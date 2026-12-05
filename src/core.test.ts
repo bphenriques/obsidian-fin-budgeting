@@ -124,3 +124,11 @@ test("a marker inside a code block is an example, not a table", () => {
   const md = "```markdown\n" + table(999) + "```\n" + table(1);
   assert.deepEqual(parse(md, "t.md").entries.map(e => e.amount), [1]);
 });
+
+test("a budget-shaped table without a marker is a problem, not silently left out", () => {
+  const lost = table(5).replace(/^<!--.*-->\n\n/, "## Lost\n");
+  assert.deepEqual(errorsOf(table(1) + "\n" + lost).map(e => e.replace(/:.*?: /, ": ")),
+    ["t.md: a table with Category and Amount columns has no <!-- fin:budget --> marker, so its rows are not counted"]);
+  assert.deepEqual(errorsOf("| Name | Amount |\n| --- | --- |\n| X | 1 |\n"), []);   // not budget-shaped
+  assert.equal(errorsOf("<!-- fin:budgets type=expense -->\n" + table(1).split("\n").slice(2).join("\n")).length, 1);   // one report, not two
+});

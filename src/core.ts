@@ -123,6 +123,17 @@ export function cellSpans(line: string): Cell[] {
 
 const cells = (line: string) => cellSpans(line).map(c => c.text);
 
+// Whether line i starts a budget-shaped table with no marker (well formed or not) above it.
+function unmarked(lines: string[], i: number): boolean {
+  const isRow = (k: number) => lines[k]?.trim().startsWith("|") ?? false;
+  if (!isRow(i) || isRow(i - 1) || !DELIMITER_RE.test(lines[i + 1] ?? "")) return false;
+  const header = cells(lines[i]).map(h => h.toLowerCase());
+  if (!header.includes("category") || !header.includes("amount")) return false;
+  let k = i - 1;
+  while (k >= 0 && lines[k].trim() === "") k--;
+  return !(k >= 0 && /^\s*<!--.*fin:budget/i.test(lines[k]));
+}
+
 export function parse(text: string, note: string): Budget {
   const lines = text.split("\n");
   const entries: Entry[] = [];
@@ -142,6 +153,8 @@ export function parse(text: string, note: string): Budget {
     if (!marker) {
       // A typo in a marker would otherwise drop its whole table from the totals without a word.
       if (/^\s*<!--.*fin:budget/i.test(lines[i])) errors.push(`${at}: malformed marker, expected <!-- fin:budget key=value ... -->`);
+      // So does a lost marker, and leaving expenses out flatters the totals.
+      else if (unmarked(lines, i)) errors.push(`${at}: a table with Category and Amount columns has no <!-- fin:budget --> marker, so its rows are not counted`);
       continue;
     }
 
