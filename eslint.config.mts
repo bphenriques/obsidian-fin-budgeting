@@ -29,9 +29,4 @@ export default defineConfig(
     files: ["src/**/*.test.ts"],
     rules: { "@typescript-eslint/no-floating-promises": "off" },
   },
-  {
-    // The declarative settings API needs Obsidian 1.13; the plugin supports 1.5.
-    files: ["src/main.ts"],
-    rules: { "obsidianmd/settings-tab/prefer-setting-definitions": "off" },
-  },
 );

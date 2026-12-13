@@ -1,6 +1,6 @@
 import {
   App, Editor, type EditorPosition, EditorSuggest, type EditorSuggestContext, type EditorSuggestTriggerInfo,
-  MarkdownRenderChild, Plugin, PluginSettingTab, Setting, TAbstractFile, debounce, parseYaml,
+  MarkdownRenderChild, Plugin, PluginSettingTab, type SettingDefinitionItem, TAbstractFile, debounce, parseYaml,
 } from "obsidian";
 import { type Entry, fold } from "./budget.ts";
 import { cellAt, noteName } from "./markdown.ts";
@@ -310,20 +310,25 @@ class FinSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
-  display() {
-    this.containerEl.empty();
-    new Setting(this.containerEl)
-      .setName("Currency")
-      .setDesc("ISO 4217 code such as EUR or USD. Leave empty for plain numbers.")
-      .addText(t => t.setPlaceholder("EUR").setValue(this.plugin.settings.currency).onChange(async value => {
-        const code = value.trim().toUpperCase();
-        try {
-          if (code) new Intl.NumberFormat(undefined, { style: "currency", currency: code });
-          this.plugin.settings.currency = code;
-          await this.plugin.saveSettings();
-        } catch {
-          // Ignore partial input until it forms a valid code.
-        }
-      }));
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return [{
+      name: "Currency",
+      desc: "ISO 4217 code such as EUR or USD. Leave empty for plain numbers.",
+      control: { type: "text", key: "currency", placeholder: "EUR", validate: currencyProblem },
+    }];
+  }
+
+  async setControlValue(key: string, value: unknown) {
+    if (key === "currency") this.plugin.settings.currency = String(value).trim().toUpperCase();
+    await this.plugin.saveSettings();
+  }
+}
+
+function currencyProblem(value: string): string | void {
+  const code = value.trim().toUpperCase();
+  try {
+    if (code) new Intl.NumberFormat(undefined, { style: "currency", currency: code });
+  } catch {
+    return `'${value}' is not an ISO 4217 currency code`;
   }
 }

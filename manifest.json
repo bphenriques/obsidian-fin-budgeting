@@ -1,8 +1,8 @@
 {
   "id": "fin-budgeting",
   "name": "Fin Budgeting",
-  "version": "0.4.0",
-  "minAppVersion": "1.5.0",
+  "version": "0.4.1",
+  "minAppVersion": "1.13.0",
   "description": "Plan a recurring budget in markdown tables and see monthly and yearly totals.",
   "author": "Bruno Henriques",
   "authorUrl": "https://github.com/bphenriques",
